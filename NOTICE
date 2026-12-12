@@ -1,0 +1,20 @@
+Third-Party Trademarks & Brand Assets Notice
+============================================
+
+净界（ClearAsset）is an independent, open-source, local-first personal asset
+tracking application.
+
+All third-party bank, payment platform, brokerage, and financial institution
+names, trademarks, service marks, and brand logos included under
+`assets/icons/brands/` (such as WeChat Pay, Alipay, ICBC, CCB, ABC, BOC,
+CMB, BOCOM, PSBC, Ping An, Citic, SPDB, and any other institutional marks) are
+the sole property of their respective trademark owners.
+
+These brand marks are included exclusively for nominative, local personal
+account identification within the user's own device. ClearAsset is not
+affiliated with, endorsed by, sponsored by, or connected to any of these
+financial institutions or payment platforms.
+
+If you are a trademark holder and have concerns regarding the representation
+of your mark in this repository, please open an issue or submit a pull request
+and we will promptly update or remove the asset.
