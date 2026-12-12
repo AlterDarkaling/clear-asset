@@ -8,10 +8,14 @@ final class DateKey {
   static final RegExp _pattern = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 
   /// Formats [dt] using its local calendar year, month, and day components.
+  ///
+  /// Converts UTC [DateTime] values to local time first so callers cannot hit
+  /// timezone off-by-one bugs.
   static String format(DateTime dt) {
-    final year = dt.year.toString().padLeft(4, '0');
-    final month = dt.month.toString().padLeft(2, '0');
-    final day = dt.day.toString().padLeft(2, '0');
+    final local = dt.isUtc ? dt.toLocal() : dt;
+    final year = local.year.toString().padLeft(4, '0');
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
     return '$year-$month-$day';
   }
 

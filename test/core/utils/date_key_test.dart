@@ -7,6 +7,9 @@ void main() {
       final dt = DateTime(2026, 3, 7, 23, 59, 59);
       expect(DateKey.format(dt), '2026-03-07');
 
+      final utcInstant = DateTime(2026, 3, 7, 0, 5).toUtc();
+      expect(DateKey.format(utcInstant), '2026-03-07');
+
       final parsed = DateKey.parse('2026-03-07');
       expect(parsed.isUtc, isFalse);
       expect(parsed, DateTime(2026, 3, 7));
