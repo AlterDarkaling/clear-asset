@@ -111,6 +111,13 @@ class PayCycleRepository {
   }
 
   Future<void> saveConfig(PaydayConfig config) async {
+    if (config.paydayEnabled && !config.isLastDay && config.paydayDay == null) {
+      throw ArgumentError.value(
+        config.paydayDay,
+        'paydayDay',
+        'paydayDay is required when paydayEnabled is true and isLastDay is false',
+      );
+    }
     if (!config.isLastDay &&
         config.paydayDay != null &&
         (config.paydayDay! < 1 || config.paydayDay! > 28)) {
@@ -302,7 +309,7 @@ class PayCycleRepository {
     }
 
     final id = _uuid.v4();
-    final createdAt = (now ?? DateTime.now()).toUtc().toIso8601String();
+    final createdAt = DateKey.formatUtcTimestamp(now ?? DateTime.now());
 
     await _db.into(_db.cycleAdjustments).insert(
           CycleAdjustmentsCompanion.insert(

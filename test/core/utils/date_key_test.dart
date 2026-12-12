@@ -71,4 +71,17 @@ void main() {
       expect(DateKey.isAfter('2027-01-01', '2026-12-31'), isTrue);
     });
   });
+
+  group('DateKey.formatUtcTimestamp', () {
+    test('always pads fractional seconds to 6 digits for lexicographical order', () {
+      final t1 = DateTime.utc(2026, 12, 12, 10, 0, 0, 123, 0);
+      final t2 = DateTime.utc(2026, 12, 12, 10, 0, 0, 123, 200);
+      final s1 = DateKey.formatUtcTimestamp(t1);
+      final s2 = DateKey.formatUtcTimestamp(t2);
+
+      expect(s1, '2026-12-12T10:00:00.123000Z');
+      expect(s2, '2026-12-12T10:00:00.123200Z');
+      expect(s1.compareTo(s2), lessThan(0));
+    });
+  });
 }

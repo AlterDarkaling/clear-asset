@@ -61,12 +61,17 @@ class AccountRepository {
         'Initial balance cannot be negative',
       );
     }
-    if (initialDateKey != null) {
-      DateKey.parse(initialDateKey);
+    final effectiveNow = now ?? DateTime.now();
+    final todayKey = DateKey.today(now: effectiveNow);
+    if (initialDateKey != null && DateKey.isAfter(initialDateKey, todayKey)) {
+      throw ArgumentError.value(
+        initialDateKey,
+        'initialDateKey',
+        'Initial snapshot date cannot be after $todayKey',
+      );
     }
 
-    final effectiveNow = now ?? DateTime.now();
-    final timestamp = effectiveNow.toUtc().toIso8601String();
+    final timestamp = DateKey.formatUtcTimestamp(effectiveNow);
     final accountId = _uuid.v4();
 
     await _db.transaction(() async {
@@ -154,10 +159,36 @@ class AccountRepository {
     required String archiveDateKey,
     DateTime? now,
   }) async {
-    DateKey.parse(archiveDateKey);
-    final timestamp = (now ?? DateTime.now()).toUtc().toIso8601String();
+    final effectiveNow = now ?? DateTime.now();
+    final todayKey = DateKey.today(now: effectiveNow);
+    if (DateKey.isAfter(archiveDateKey, todayKey)) {
+      throw ArgumentError.value(
+        archiveDateKey,
+        'archiveDateKey',
+        'Archive date cannot be after $todayKey',
+      );
+    }
+
+    final timestamp = DateKey.formatUtcTimestamp(effectiveNow);
 
     await _db.transaction(() async {
+      final laterSnapshot = await (_db.select(_db.balanceSnapshots)
+            ..where(
+              (t) =>
+                  t.accountId.equals(id) &
+                  t.recordDate.isBiggerThanValue(archiveDateKey),
+            )
+            ..orderBy([(t) => OrderingTerm.desc(t.recordDate)])
+            ..limit(1))
+          .getSingleOrNull();
+      if (laterSnapshot != null) {
+        throw ArgumentError.value(
+          archiveDateKey,
+          'archiveDateKey',
+          'Cannot archive on $archiveDateKey because a later snapshot exists on ${laterSnapshot.recordDate}',
+        );
+      }
+
       final priorSnapshot = await (_db.select(_db.balanceSnapshots)
             ..where(
               (t) =>

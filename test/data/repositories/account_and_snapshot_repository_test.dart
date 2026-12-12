@@ -142,8 +142,42 @@ void main() {
     });
 
     test(
+      'fixed-width UTC timestamps order .123000Z before .123200Z in SQLite queries',
+      () async {
+        final accountId = await accountRepo.createAccount(
+          name: '时间戳测试',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          now: DateTime.utc(2026, 12, 12, 10, 0, 0),
+        );
+
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accountId,
+          recordDate: '2026-12-12',
+          balanceCents: 10000,
+          now: DateTime.utc(2026, 12, 12, 10, 0, 0, 123, 0),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accountId,
+          recordDate: '2026-12-12',
+          balanceCents: 20000,
+          now: DateTime.utc(2026, 12, 12, 10, 0, 0, 123, 200),
+        );
+
+        final logs = await snapshotRepo.watchEditLogs(accountId).first;
+        expect(logs, hasLength(2));
+        expect(logs[0].editedAt, '2026-12-12T10:00:00.123200Z');
+        expect(logs[0].newCents, 20000);
+        expect(logs[1].editedAt, '2026-12-12T10:00:00.123000Z');
+        expect(logs[1].newCents, 10000);
+      },
+    );
+
+    test(
       'archiveAccountWithZero writes zero snapshot on archiveDate and hides from active stream; restoreAccount unhides while keeping historical zero',
       () async {
+        final fixedNow = DateTime(2026, 12, 12, 12, 0);
         final accountId = await accountRepo.createAccount(
           name: '定期存款',
           category: AssetCategory.investment,
@@ -151,6 +185,7 @@ void main() {
           accentColor: 0xFF3B82F6,
           initialBalanceCents: 150000,
           initialDateKey: '2026-12-01',
+          now: fixedNow,
         );
 
         expect(
@@ -162,6 +197,7 @@ void main() {
         await accountRepo.archiveAccountWithZero(
           accountId,
           archiveDateKey: '2026-12-12',
+          now: fixedNow,
         );
 
         expect(await accountRepo.watchActiveAccounts().first, isEmpty);
@@ -202,16 +238,19 @@ void main() {
     test(
       'archiveAccountWithZero skips zero snapshot when effective balance is already zero',
       () async {
+        final fixedNow = DateTime(2026, 12, 12, 12, 0);
         final accountId = await accountRepo.createAccount(
           name: '闲置卡',
           category: AssetCategory.liquid,
           iconKey: 'bank',
           accentColor: 0xFF64748B,
+          now: fixedNow,
         );
 
         await accountRepo.archiveAccountWithZero(
           accountId,
           archiveDateKey: '2026-12-12',
+          now: fixedNow,
         );
 
         expect(await snapshotRepo.getAllSnapshots(), isEmpty);
@@ -223,8 +262,66 @@ void main() {
     );
 
     test(
+      'createAccount and archiveAccountWithZero enforce temporal snapshot invariants',
+      () async {
+        final fixedNow = DateTime(2026, 12, 12, 12, 0);
+
+        await expectLater(
+          () => accountRepo.createAccount(
+            name: '未来账户',
+            category: AssetCategory.liquid,
+            iconKey: 'cmb',
+            accentColor: 0xFFE60012,
+            initialBalanceCents: 10000,
+            initialDateKey: '2026-12-13',
+            now: fixedNow,
+          ),
+          throwsArgumentError,
+        );
+        expect(await accountRepo.getAllAccounts(), isEmpty);
+
+        final accountId = await accountRepo.createAccount(
+          name: '活期账户',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 100000,
+          initialDateKey: '2026-12-10',
+          now: fixedNow,
+        );
+
+        await expectLater(
+          () => accountRepo.archiveAccountWithZero(
+            accountId,
+            archiveDateKey: '2026-12-13',
+            now: fixedNow,
+          ),
+          throwsArgumentError,
+        );
+
+        await expectLater(
+          () => accountRepo.archiveAccountWithZero(
+            accountId,
+            archiveDateKey: '2026-12-09',
+            now: fixedNow,
+          ),
+          throwsArgumentError,
+        );
+
+        final active = await accountRepo.watchActiveAccounts().first;
+        expect(active, hasLength(1));
+        expect(active.single.isArchived, isFalse);
+        final snapshots = await snapshotRepo.getAllSnapshots();
+        expect(snapshots, hasLength(1));
+        expect(snapshots.single.recordDate, '2026-12-10');
+        expect(snapshots.single.balanceCents, 100000);
+      },
+    );
+
+    test(
       'hardDeleteAccount removes account, snapshots, and edit logs',
       () async {
+        final fixedNow = DateTime(2026, 12, 12, 15, 0);
         final accountId = await accountRepo.createAccount(
           name: '证券账户',
           category: AssetCategory.investment,
@@ -232,13 +329,14 @@ void main() {
           accentColor: 0xFF10B981,
           initialBalanceCents: 200000,
           initialDateKey: '2026-12-01',
+          now: fixedNow,
         );
 
         await snapshotRepo.upsertDailyBalance(
           accountId: accountId,
           recordDate: '2026-12-12',
           balanceCents: 215000,
-          now: DateTime(2026, 12, 12, 15, 0),
+          now: fixedNow,
         );
 
         await accountRepo.hardDeleteAccount(accountId);

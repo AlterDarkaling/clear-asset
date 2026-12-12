@@ -70,4 +70,21 @@ final class DateKey {
 
   /// Returns `true` if date key [a] is strictly chronologically after [b].
   static bool isAfter(String a, String b) => parse(a).isAfter(parse(b));
+
+  /// Formats [dt] as a fixed-width UTC ISO-8601 timestamp with 6 fractional
+  /// second digits (`YYYY-MM-DDTHH:MM:SS.mmmmmmZ`) so SQLite lexicographical
+  /// ordering always matches chronological ordering.
+  static String formatUtcTimestamp(DateTime dt) {
+    final utc = dt.toUtc();
+    final year = utc.year.toString().padLeft(4, '0');
+    final month = utc.month.toString().padLeft(2, '0');
+    final day = utc.day.toString().padLeft(2, '0');
+    final hour = utc.hour.toString().padLeft(2, '0');
+    final minute = utc.minute.toString().padLeft(2, '0');
+    final second = utc.second.toString().padLeft(2, '0');
+    final micros = (utc.millisecond * 1000 + utc.microsecond)
+        .toString()
+        .padLeft(6, '0');
+    return '$year-$month-${day}T$hour:$minute:$second.${micros}Z';
+  }
 }

@@ -179,6 +179,17 @@ void main() {
         ),
         throwsArgumentError,
       );
+
+      await expectLater(
+        () => payCycleRepo.saveConfig(
+          const PaydayConfig(
+            paydayEnabled: true,
+            paydayDay: null,
+            isLastDay: false,
+          ),
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('manages cycle adjustments and enforces foreign keys', () async {

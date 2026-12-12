@@ -35,7 +35,7 @@ class SnapshotRepository {
       );
     }
 
-    final timestamp = effectiveNow.toUtc().toIso8601String();
+    final timestamp = DateKey.formatUtcTimestamp(effectiveNow);
 
     await _db.transaction(() async {
       final priorSnapshot = await (_db.select(_db.balanceSnapshots)
