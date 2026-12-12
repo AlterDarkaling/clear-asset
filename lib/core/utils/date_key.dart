@@ -71,6 +71,16 @@ final class DateKey {
   /// Returns `true` if date key [a] is strictly chronologically after [b].
   static bool isAfter(String a, String b) => parse(a).isAfter(parse(b));
 
+  /// Returns the signed number of calendar days from [startKey] to [endKey]
+  /// (`endKey - startKey`), using UTC midnight to stay immune to DST transitions.
+  static int daysBetween(String startKey, String endKey) {
+    final start = parse(startKey);
+    final end = parse(endKey);
+    final startUtc = DateTime.utc(start.year, start.month, start.day);
+    final endUtc = DateTime.utc(end.year, end.month, end.day);
+    return endUtc.difference(startUtc).inDays;
+  }
+
   /// Formats [dt] as a fixed-width UTC ISO-8601 timestamp with 6 fractional
   /// second digits (`YYYY-MM-DDTHH:MM:SS.mmmmmmZ`) so SQLite lexicographical
   /// ordering always matches chronological ordering.

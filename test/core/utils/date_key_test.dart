@@ -72,6 +72,16 @@ void main() {
     });
   });
 
+  group('DateKey.daysBetween', () {
+    test('computes signed calendar day difference across month, year, and leap boundaries', () {
+      expect(DateKey.daysBetween('2026-12-09', '2027-01-09'), 31);
+      expect(DateKey.daysBetween('2026-12-10', '2026-12-10'), 0);
+      expect(DateKey.daysBetween('2026-12-10', '2026-12-09'), -1);
+      expect(DateKey.daysBetween('2028-02-28', '2028-03-01'), 2);
+      expect(DateKey.daysBetween('2026-02-28', '2026-03-01'), 1);
+    });
+  });
+
   group('DateKey.formatUtcTimestamp', () {
     test('always pads fractional seconds to 6 digits for lexicographical order', () {
       final t1 = DateTime.utc(2026, 12, 12, 10, 0, 0, 123, 0);
