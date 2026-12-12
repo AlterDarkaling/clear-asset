@@ -20,6 +20,8 @@ final class MonthlySummaryService {
   /// Builds the [MonthlySummary] for [year]-[month] (`month` in `1..12`) as of
   /// [todayKey].
   ///
+  /// Throws an [ArgumentError] if [year]-[month] begins after [todayKey].
+  ///
   /// `netChangeRatio` is computed as `netChangeCents / startNetWorthCents.abs()`
   /// when `startNetWorthCents != 0` (so climbing out of negative net worth
   /// yields a positive percentage improvement), and `null` when
@@ -35,6 +37,14 @@ final class MonthlySummaryService {
     DateKey.parse(todayKey);
 
     final monthStartDate = DateKey.format(DateTime(year, month, 1));
+    if (monthStartDate.compareTo(todayKey) > 0) {
+      throw ArgumentError.value(
+        '$year-${month.toString().padLeft(2, '0')}',
+        'year/month',
+        'Cannot build monthly summary for a future month after $todayKey',
+      );
+    }
+
     final monthEndDate = DateKey.monthEnd(year, month);
     final endRefDate =
         monthEndDate.compareTo(todayKey) > 0 ? todayKey : monthEndDate;
@@ -75,36 +85,34 @@ final class MonthlySummaryService {
     // Scan daily net worth within the month (starting from earliest snapshot
     // date on first-ever month to avoid synthetic leading zero troughs).
     final scanStartDate = isFirstMonthFallback ? startRefDate : monthStartDate;
-    var peakNetWorthCents = endValuation.netWorthCents;
-    var peakDateKey = endRefDate;
-    var troughNetWorthCents = endValuation.netWorthCents;
-    var troughDateKey = endRefDate;
+    final scanStartDt = DateKey.parse(scanStartDate);
+    final endRefDt = DateKey.parse(endRefDate);
+    final totalDays = _calendarDaysBetween(scanStartDt, endRefDt);
 
-    if (endRefDate.compareTo(scanStartDate) >= 0) {
-      final scanStartDt = DateKey.parse(scanStartDate);
-      final endRefDt = DateKey.parse(endRefDate);
-      final totalDays = _calendarDaysBetween(scanStartDt, endRefDt);
+    late int peakNetWorthCents;
+    late String peakDateKey;
+    late int troughNetWorthCents;
+    late String troughDateKey;
 
-      for (var i = 0; i <= totalDays; i++) {
-        final dayKey = DateKey.format(
-          DateTime(scanStartDt.year, scanStartDt.month, scanStartDt.day + i),
-        );
-        final dayValuation = index.evaluateOn(dayKey, accounts);
-        final nw = dayValuation.netWorthCents;
-        if (i == 0) {
+    for (var i = 0; i <= totalDays; i++) {
+      final dayKey = DateKey.format(
+        DateTime(scanStartDt.year, scanStartDt.month, scanStartDt.day + i),
+      );
+      final dayValuation = index.evaluateOn(dayKey, accounts);
+      final nw = dayValuation.netWorthCents;
+      if (i == 0) {
+        peakNetWorthCents = nw;
+        peakDateKey = dayKey;
+        troughNetWorthCents = nw;
+        troughDateKey = dayKey;
+      } else {
+        if (nw > peakNetWorthCents) {
           peakNetWorthCents = nw;
           peakDateKey = dayKey;
+        }
+        if (nw < troughNetWorthCents) {
           troughNetWorthCents = nw;
           troughDateKey = dayKey;
-        } else {
-          if (nw > peakNetWorthCents) {
-            peakNetWorthCents = nw;
-            peakDateKey = dayKey;
-          }
-          if (nw < troughNetWorthCents) {
-            troughNetWorthCents = nw;
-            troughDateKey = dayKey;
-          }
         }
       }
     }

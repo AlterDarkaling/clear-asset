@@ -80,30 +80,19 @@ void main() {
           // Dec 5 trough: wechat drops to 50,000 -> netWorth = 1,050,000
           _snapshot(accountId: 'wechat', date: '2026-12-05', cents: 50000),
 
-          // Dec 15 peak: cmb rises to 1,500,000 -> netWorth = 1,550,000
-          _snapshot(accountId: 'cmb', date: '2026-12-15', cents: 1500000),
+          // Dec 15 peak: cmb rises to 1,600,000 -> netWorth = 1,650,000
+          _snapshot(accountId: 'cmb', date: '2026-12-15', cents: 1600000),
 
           // Dec 28 end state:
           // cmb = 1,320,000 (+320,000 vs Nov 30)
           // wechat = 114,000 (-86,000 vs Nov 30)
           // fund = 300,000 (unchanged -> excluded from accountDeltas)
-          // cc = 150,000 (-150,000 vs Nov 30)
-          // endAsset = 1,734,000, endLiab = 150,000 -> endNetWorth = 1,584,000
-          // Wait: let's keep Dec 15 peak higher than Dec 28 by setting cmb to 1,320,000 and cc to 234,000?
-          // Let's make Dec 15 = 1,600,000 so Dec 15 is unambiguously peak!
+          // cc = 184,000 (-116,000 vs Nov 30)
+          // endAsset = 1,734,000, endLiab = 184,000 -> endNetWorth = 1,550,000
           _snapshot(accountId: 'cmb', date: '2026-12-28', cents: 1320000),
           _snapshot(accountId: 'wechat', date: '2026-12-28', cents: 114000),
           _snapshot(accountId: 'cc', date: '2026-12-28', cents: 184000),
         ];
-
-        // On Dec 15: cmb=1,500,000 + wechat=50,000 + fund=300,000 - cc=300,000 = 1,550,000
-        // On Dec 28: cmb=1,320,000 + wechat=114,000 + fund=300,000 - cc=184,000 = 1,550,000
-        // Let's make Dec 15 peak = 1,650,000 by setting cmb on Dec 15 to 1,600,000.
-        snapshots[5] = _snapshot(
-          accountId: 'cmb',
-          date: '2026-12-15',
-          cents: 1600000,
-        );
 
         final summary = service.buildSummary(
           year: 2026,
@@ -277,6 +266,37 @@ void main() {
         expect(singleDay.peakDateKey, '2026-12-10');
         expect(singleDay.troughDateKey, '2026-12-10');
         expect(singleDay.accountDeltas, isEmpty);
+      },
+    );
+
+    test(
+      'rejects future months whose first day is strictly after todayKey',
+      () {
+        final accounts = [
+          _account(id: 'cash', name: '现金', category: AssetCategory.liquid),
+        ];
+
+        expect(
+          () => service.buildSummary(
+            year: 2027,
+            month: 1,
+            todayKey: '2026-12-15',
+            accounts: accounts,
+            snapshots: const [],
+          ),
+          throwsArgumentError,
+        );
+
+        expect(
+          () => service.buildSummary(
+            year: 2026,
+            month: 12,
+            todayKey: '2026-11-30',
+            accounts: accounts,
+            snapshots: const [],
+          ),
+          throwsArgumentError,
+        );
       },
     );
   });
