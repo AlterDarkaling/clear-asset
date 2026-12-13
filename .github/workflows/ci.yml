@@ -69,5 +69,6 @@ jobs:
           APK_FILE="artifacts/ClearAsset-${TAG}-android.apk"
           mv artifacts/app-release.apk "$APK_FILE"
           gh release create "$TAG" "$APK_FILE" \
+            --repo "${{ github.repository }}" \
             --title "净界 ClearAsset ${TAG}" \
             --generate-notes
