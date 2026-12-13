@@ -729,5 +729,60 @@ void main() {
         expect(await db.select(db.appSettings).get(), isEmpty);
       },
     );
+
+    test(
+      'exportDailyCsv labels excluded account headers with [未计入] and importAccountSnapshots skips dates after todayKey',
+      () async {
+        await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 100000,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 9),
+        );
+        await accountRepo.createAccount(
+          name: '外借款',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF007AFF,
+          includeInTotal: false,
+          initialBalanceCents: 200000,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 10),
+        );
+
+        final csv = await backupRepo.exportDailyCsv(todayKey: '2026-12-10');
+        final headerLine = const LineSplitter().convert(csv.substring(1)).first;
+        expect(
+          headerLine,
+          '日期,总资产,流动资金,投资理财,总负债,净资产,招商银行,外借款 [未计入]',
+        );
+
+        final result = await backupRepo.importAccountSnapshots(
+          plans: const [
+            AccountImportPlan(
+              existingAccountId: null,
+              newAccountName: '新导入卡',
+              category: AssetCategory.liquid,
+              iconKey: 'bank',
+              accentColor: 0xFF007AFF,
+              snapshots: [
+                ImportedDaySnapshot(dateKey: '2026-12-09', balanceCents: 50000),
+                ImportedDaySnapshot(dateKey: '2099-01-01', balanceCents: 999999),
+              ],
+            ),
+          ],
+          conflictPolicy: ImportConflictPolicy.overwriteExistingDates,
+          sourceLabel: '余额表',
+          todayKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 12),
+        );
+        expect(result.writtenSnapshots, 1);
+        final allSnaps = await snapshotRepo.getAllSnapshots();
+        expect(allSnaps.any((s) => s.recordDate == '2099-01-01'), isFalse);
+      },
+    );
   });
 }

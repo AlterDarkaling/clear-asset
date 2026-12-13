@@ -879,8 +879,7 @@ class TabularImportService {
     final feeIdx = _findHeaderIndex(headers, ['手续费']);
     final noteIdx = _findHeaderIndex(headers, ['备注', '说明', 'Note']);
 
-    final directSnapshots = <String, List<_TimedSnapshot>>{};
-    final collector = _ModeBCollector();
+    final eventsByAccount = <String, List<_QianjiEvent>>{};
     var rawRows = 0;
     var skippedNeutral = 0;
 
@@ -905,15 +904,17 @@ class TabularImportService {
       final pingzhangMatch =
           noteText.isEmpty ? null : _qianjiPingzhangPattern.firstMatch(noteText);
       if (pingzhangMatch != null) {
+        final oldBalanceCents = _tryParseYuanToCents(pingzhangMatch.group(1)!);
         final newBalanceCents = _tryParseYuanToCents(pingzhangMatch.group(2)!);
         if (newBalanceCents != null && newBalanceCents >= 0) {
           rawRows++;
-          directSnapshots.putIfAbsent(acc1, () => <_TimedSnapshot>[]).add(
-                _TimedSnapshot(
+          eventsByAccount.putIfAbsent(acc1, () => <_QianjiEvent>[]).add(
+                _QianjiEvent.pingzhang(
                   dateKey: dateParts.dateKey,
                   sortStamp: dateParts.sortStamp,
                   rowIndex: r,
-                  balanceCents: newBalanceCents,
+                  oldBalanceCents: oldBalanceCents,
+                  newBalanceCents: newBalanceCents,
                 ),
               );
           continue;
@@ -934,13 +935,41 @@ class TabularImportService {
 
       rawRows++;
       if (txType == '支出') {
-        collector.addDelta(acc1, dateParts.dateKey, -amountCents);
+        eventsByAccount.putIfAbsent(acc1, () => <_QianjiEvent>[]).add(
+              _QianjiEvent.flow(
+                dateKey: dateParts.dateKey,
+                sortStamp: dateParts.sortStamp,
+                rowIndex: r,
+                cashDeltaCents: -amountCents,
+              ),
+            );
       } else if (txType == '收入' || txType == '报销') {
-        collector.addDelta(acc1, dateParts.dateKey, amountCents);
+        eventsByAccount.putIfAbsent(acc1, () => <_QianjiEvent>[]).add(
+              _QianjiEvent.flow(
+                dateKey: dateParts.dateKey,
+                sortStamp: dateParts.sortStamp,
+                rowIndex: r,
+                cashDeltaCents: amountCents,
+              ),
+            );
       } else if (txType == '转账' || txType == '还款') {
-        collector.addDelta(acc1, dateParts.dateKey, -(amountCents + feeCents));
+        eventsByAccount.putIfAbsent(acc1, () => <_QianjiEvent>[]).add(
+              _QianjiEvent.flow(
+                dateKey: dateParts.dateKey,
+                sortStamp: dateParts.sortStamp,
+                rowIndex: r,
+                cashDeltaCents: -(amountCents + feeCents),
+              ),
+            );
         if (acc2.isNotEmpty) {
-          collector.addDelta(acc2, dateParts.dateKey, amountCents);
+          eventsByAccount.putIfAbsent(acc2, () => <_QianjiEvent>[]).add(
+                _QianjiEvent.flow(
+                  dateKey: dateParts.dateKey,
+                  sortStamp: dateParts.sortStamp,
+                  rowIndex: r,
+                  cashDeltaCents: amountCents,
+                ),
+              );
         }
       } else {
         skippedNeutral++;
@@ -948,21 +977,34 @@ class TabularImportService {
     }
 
     final accounts = <ParsedImportAccount>[];
-    final seenAccounts = <String>{};
+    final collector = _ModeBCollector();
 
-    for (final entry in directSnapshots.entries) {
-      final collapsed = _collapseHomogeneousSameDay(entry.value);
-      if (collapsed.isEmpty) continue;
-      seenAccounts.add(entry.key);
+    for (final entry in eventsByAccount.entries) {
+      final events = entry.value;
       final inferred = AccountIconRegistry.inferPresetForName(entry.key);
+      final isLiability = inferred.defaultCategory == AssetCategory.liability;
+      final hasPingzhang = events.any((e) => e.isPingzhang);
+
+      if (!hasPingzhang) {
+        for (final ev in events) {
+          collector.addDelta(entry.key, ev.dateKey, ev.cashDeltaCents);
+        }
+        continue;
+      }
+
+      final snapshots = _buildQianjiReconciledSnapshots(
+        events,
+        isLiability: isLiability,
+      );
+      if (snapshots.isEmpty) continue;
       accounts.add(
         ParsedImportAccount(
           sourceName: entry.key,
           suggestedCategory: inferred.defaultCategory,
           suggestedIconKey: inferred.iconKey,
           suggestedAccentColor: inferred.defaultAccentColor,
-          rawRowCount: entry.value.length,
-          homogeneousSnapshots: collapsed,
+          rawRowCount: events.length,
+          homogeneousSnapshots: snapshots,
           modeBDailyDeltas: const <ModeBDailyDelta>[],
         ),
       );
@@ -975,11 +1017,7 @@ class TabularImportService {
         rawRecordCount: rawRows,
         skippedNeutralCount: skippedNeutral,
       );
-      for (final account in flowFile.accounts) {
-        if (!seenAccounts.contains(account.sourceName)) {
-          accounts.add(account);
-        }
-      }
+      accounts.addAll(flowFile.accounts);
     }
 
     if (accounts.isEmpty) {
@@ -1082,6 +1120,94 @@ class TabularImportService {
       out.add(sortedSnapshots.last);
     }
     return out;
+  }
+
+  static List<ImportedDaySnapshot> _buildQianjiReconciledSnapshots(
+    List<_QianjiEvent> rawEvents, {
+    required bool isLiability,
+  }) {
+    final sorted = List<_QianjiEvent>.of(rawEvents)
+      ..sort((a, b) {
+        final stampCmp = a.sortStamp.compareTo(b.sortStamp);
+        if (stampCmp != 0) return stampCmp;
+        return a.rowIndex.compareTo(b.rowIndex);
+      });
+
+    final firstIdx = sorted.indexWhere((e) => e.isPingzhang);
+    if (firstIdx < 0) return const [];
+
+    final hasAnyFlow = sorted.any((e) => !e.isPingzhang);
+    if (!hasAnyFlow) {
+      return _collapseHomogeneousSameDay([
+        for (final e in sorted)
+          _TimedSnapshot(
+            dateKey: e.dateKey,
+            sortStamp: e.sortStamp,
+            rowIndex: e.rowIndex,
+            balanceCents: e.pingzhangNewCents!,
+          ),
+      ]);
+    }
+
+    final dailyClosing = <String, int>{};
+    final anchorDates = <String>{};
+    int signedFlow(_QianjiEvent e) =>
+        isLiability ? -e.cashDeltaCents : e.cashDeltaCents;
+
+    // 1. Replay forward from the first 平账 anchor through all subsequent events.
+    var running = sorted[firstIdx].pingzhangNewCents!;
+    dailyClosing[sorted[firstIdx].dateKey] = running;
+    anchorDates.add(sorted[firstIdx].dateKey);
+
+    for (var i = firstIdx + 1; i < sorted.length; i++) {
+      final ev = sorted[i];
+      if (ev.isPingzhang) {
+        running = ev.pingzhangNewCents!;
+        anchorDates.add(ev.dateKey);
+      } else {
+        running += signedFlow(ev);
+        if (running < 0) running = 0;
+      }
+      dailyClosing[ev.dateKey] = running;
+    }
+
+    // 2. Walk backward for any flow events strictly preceding the first 平账 anchor.
+    if (firstIdx > 0) {
+      final firstDate = sorted[firstIdx].dateKey;
+      var backRunning = sorted[firstIdx].pingzhangOldCents ??
+          sorted[firstIdx].pingzhangNewCents!;
+      final preDateDeltas = <String, int>{};
+
+      for (var i = firstIdx - 1; i >= 0; i--) {
+        final ev = sorted[i];
+        final delta = signedFlow(ev);
+        if (ev.dateKey == firstDate) {
+          backRunning -= delta;
+        } else {
+          preDateDeltas[ev.dateKey] =
+              (preDateDeltas[ev.dateKey] ?? 0) + delta;
+        }
+      }
+
+      final preDatesDesc = preDateDeltas.keys.toList()
+        ..sort((a, b) => b.compareTo(a));
+      for (final d in preDatesDesc) {
+        dailyClosing[d] = backRunning < 0 ? 0 : backRunning;
+        backRunning -= preDateDeltas[d]!;
+        final prevDate = DateKey.addDays(d, -1);
+        dailyClosing.putIfAbsent(
+          prevDate,
+          () => backRunning < 0 ? 0 : backRunning,
+        );
+      }
+    }
+
+    final sortedDates = dailyClosing.keys.toList()..sort();
+    final full = [
+      for (final d in sortedDates)
+        ImportedDaySnapshot(dateKey: d, balanceCents: dailyClosing[d]!),
+    ];
+    return _compactConstantSnapshots(full, alwaysKeepDates: anchorDates);
   }
 
   static String _cleanHeaderCell(String raw) {
@@ -1273,6 +1399,56 @@ final class _TimedSnapshot {
   final String sortStamp;
   final int rowIndex;
   final int balanceCents;
+}
+
+final class _QianjiEvent {
+  const _QianjiEvent._({
+    required this.dateKey,
+    required this.sortStamp,
+    required this.rowIndex,
+    required this.isPingzhang,
+    this.pingzhangOldCents,
+    this.pingzhangNewCents,
+    this.cashDeltaCents = 0,
+  });
+
+  factory _QianjiEvent.pingzhang({
+    required String dateKey,
+    required String sortStamp,
+    required int rowIndex,
+    required int? oldBalanceCents,
+    required int newBalanceCents,
+  }) =>
+      _QianjiEvent._(
+        dateKey: dateKey,
+        sortStamp: sortStamp,
+        rowIndex: rowIndex,
+        isPingzhang: true,
+        pingzhangOldCents: oldBalanceCents,
+        pingzhangNewCents: newBalanceCents,
+      );
+
+  factory _QianjiEvent.flow({
+    required String dateKey,
+    required String sortStamp,
+    required int rowIndex,
+    required int cashDeltaCents,
+  }) =>
+      _QianjiEvent._(
+        dateKey: dateKey,
+        sortStamp: sortStamp,
+        rowIndex: rowIndex,
+        isPingzhang: false,
+        cashDeltaCents: cashDeltaCents,
+      );
+
+  final String dateKey;
+  final String sortStamp;
+  final int rowIndex;
+  final bool isPingzhang;
+  final int? pingzhangOldCents;
+  final int? pingzhangNewCents;
+  final int cashDeltaCents;
 }
 
 final class _ModeBCollector {

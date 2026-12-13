@@ -2,9 +2,11 @@ import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/utils/date_key.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
+import 'package:clear_asset/domain/services/valuation_engine.dart';
 import 'package:clear_asset/features/assets/account_form_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -46,6 +48,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
   late final TextEditingController _amountController;
   late final TextEditingController _noteController;
   late String _selectedDateKey;
+  bool _userEditedAmount = false;
   String? _amountError;
   bool _saving = false;
 
@@ -82,9 +85,22 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
       lastDate: DateKey.parse(todayKey),
     );
     if (picked != null && mounted) {
+      final nextDateKey = DateKey.format(picked);
       setState(() {
-        _selectedDateKey = DateKey.format(picked);
+        _selectedDateKey = nextDateKey;
       });
+      if (!_userEditedAmount) {
+        final snapshots = ref.read(allSnapshotsProvider).value;
+        final carriedCents = snapshots != null
+            ? const ValuationEngine().effectiveBalanceOn(
+                widget.account.id,
+                nextDateKey,
+                snapshots,
+              )
+            : (nextDateKey == todayKey ? widget.currentBalanceCents : 0);
+        _amountController.text =
+            carriedCents > 0 ? _formatEditableInput(carriedCents) : '';
+      }
     }
   }
 
@@ -153,6 +169,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
     final todayKey = ref.watch(todayKeyProvider);
+    final masked = ref.watch(amountMaskedProvider);
     final logsAsync = ref.watch(accountEditLogsProvider(widget.account.id));
     final activeItems = ref.watch(activeAccountsWithBalancesProvider).value;
 
@@ -221,7 +238,9 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${category.displayName} · 当前 ${MoneyParser.formatCents(liveBalanceCents)}',
+                            masked
+                                ? '${category.displayName} · 当前 ${AmountText.maskedPlaceholder}'
+                                : '${category.displayName} · 当前 ${MoneyParser.formatCents(liveBalanceCents)}',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: categoryColor,
                               fontWeight: FontWeight.w500,
@@ -243,6 +262,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                   key: const Key('balance_amount_field'),
                   controller: _amountController,
                   autofocus: true,
+                  obscureText: masked,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   style: theme.textTheme.headlineMedium?.copyWith(
@@ -258,6 +278,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                     ),
                   ),
                   onChanged: (_) {
+                    _userEditedAmount = true;
                     if (_amountError != null) {
                       setState(() => _amountError = null);
                     }
@@ -334,7 +355,11 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                     return Column(
                       children: [
                         for (final log in visibleLogs)
-                          _EditLogRow(log: log, semantic: semantic),
+                          _EditLogRow(
+                            log: log,
+                            semantic: semantic,
+                            masked: masked,
+                          ),
                       ],
                     );
                   },
@@ -366,10 +391,12 @@ class _EditLogRow extends StatelessWidget {
   const _EditLogRow({
     required this.log,
     required this.semantic,
+    required this.masked,
   });
 
   final BalanceEditLogRow log;
   final SemanticColors semantic;
+  final bool masked;
 
   @override
   Widget build(BuildContext context) {
@@ -398,7 +425,9 @@ class _EditLogRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${MoneyParser.formatCents(log.previousCents)} → ${MoneyParser.formatCents(log.newCents)}',
+                  masked
+                      ? '${AmountText.maskedPlaceholder} → ${AmountText.maskedPlaceholder}'
+                      : '${MoneyParser.formatCents(log.previousCents)} → ${MoneyParser.formatCents(log.newCents)}',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurface,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -416,7 +445,9 @@ class _EditLogRow extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text(
-            MoneyParser.formatCents(diff, showPlusSign: true),
+            masked
+                ? AmountText.maskedPlaceholder
+                : MoneyParser.formatCents(diff, showPlusSign: true),
             style: theme.textTheme.bodySmall?.copyWith(
               color: diffColor,
               fontWeight: FontWeight.w600,

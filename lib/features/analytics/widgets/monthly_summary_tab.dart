@@ -911,10 +911,14 @@ class _YearlyMonthlyBarCard extends StatelessWidget {
                             width: points.length <= 6 ? 18 : 12,
                             color: points[i].netChangeCents >= 0
                                 ? theme.colorScheme.primary
-                                : semantic.liability,
-                            borderRadius: const BorderRadius.vertical(
-                              top: Radius.circular(6),
-                            ),
+                                : semantic.negative,
+                            borderRadius: points[i].netWorthCents >= 0
+                                ? const BorderRadius.vertical(
+                                    top: Radius.circular(6),
+                                  )
+                                : const BorderRadius.vertical(
+                                    bottom: Radius.circular(6),
+                                  ),
                           ),
                         ],
                       ),

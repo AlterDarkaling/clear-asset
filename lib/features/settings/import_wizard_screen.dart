@@ -176,6 +176,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
                 plans: plans,
                 conflictPolicy: _conflictPolicy,
                 sourceLabel: parsed.format.shortNote,
+                todayKey: todayKey,
               );
       ref.invalidate(todayKeyProvider);
       if (mounted) {

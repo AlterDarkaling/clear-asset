@@ -1096,6 +1096,64 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      'Yearly summary bar chart rounds bottom corners for negative net worth and uses semantic.negative color',
+      (WidgetTester tester) async {
+        final cashId = await accountRepo.createAccount(
+          name: '现金',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF10B981,
+          initialBalanceCents: 100000, // 1,000
+          initialDateKey: '2026-11-30',
+        );
+        final loanId = await accountRepo.createAccount(
+          name: '花呗',
+          category: AssetCategory.liability,
+          iconKey: 'huabei',
+          accentColor: 0xFF0284C7,
+          initialBalanceCents: 300000, // 3,000 -> NW = -2,000 in Nov
+          initialDateKey: '2026-11-30',
+        );
+        expect(cashId, isNotEmpty);
+        await snapshotRepo.upsertDailyBalance(
+          accountId: loanId,
+          recordDate: '2026-12-12',
+          balanceCents: 500000, // 5,000 -> NW drops further to -4,000 in Dec
+        );
+
+        await pumpAnalytics(
+          tester,
+          colorScheme: GainLossColorScheme.redUpGreenDown,
+        );
+        await tester.tap(find.text('总结'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('summary_mode_yearly')));
+        await tester.pumpAndSettle();
+
+        final barChart = tester.widget<BarChart>(
+          find.descendant(
+            of: find.byKey(const Key('yearly_monthly_bar_card')),
+            matching: find.byType(BarChart),
+          ),
+        );
+        final decRod = barChart.data.barGroups.last.barRods.single;
+        final element = tester.element(
+          find.byKey(const Key('yearly_monthly_bar_card')),
+        );
+        final semantic = SemanticColors.of(element);
+
+        expect(decRod.toY, lessThan(0));
+        expect(
+          decRod.borderRadius,
+          const BorderRadius.vertical(bottom: Radius.circular(6)),
+        );
+        expect(decRod.color, semantic.negative);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
 }
 

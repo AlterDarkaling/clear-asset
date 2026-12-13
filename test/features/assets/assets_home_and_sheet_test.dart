@@ -1039,5 +1039,79 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      'BalanceEditSheet masks balances/logs in privacy mode and refreshes carried-forward balance on historical date switch',
+      (WidgetTester tester) async {
+        final cmbId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 1000000, // 10,000.00 on Dec 8
+          initialDateKey: '2026-12-08',
+          now: DateTime(2026, 12, 8, 9),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: cmbId,
+          recordDate: todayKey,
+          balanceCents: 1845050, // 18,450.50 on Dec 12
+          now: DateTime(2026, 12, 12, 9),
+        );
+
+        await pumpShell(tester);
+
+        // 1. Switching date via picker while untouched refreshes field to Dec 10 carried balance (10000.00)
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('balance_amount_field')))
+              .controller
+              ?.text,
+          '18450.50',
+        );
+
+        await tester.tap(find.byKey(const Key('balance_date_chip')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('10'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('balance_amount_field')))
+              .controller
+              ?.text,
+          '10000.00',
+        );
+
+        // Close sheet
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        // 2. Toggle eye mask ON -> reopening BalanceEditSheet hides current balance & edit logs
+        await tester.tap(find.byKey(const Key('eye_toggle_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('¥18,450.50'), findsNothing);
+        expect(
+          find.textContaining('当前 ${AmountText.maskedPlaceholder}'),
+          findsOneWidget,
+        );
+        expect(find.text(AmountText.maskedPlaceholder), findsAtLeastNWidgets(2));
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('balance_amount_field')))
+              .obscureText,
+          isTrue,
+        );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
 }

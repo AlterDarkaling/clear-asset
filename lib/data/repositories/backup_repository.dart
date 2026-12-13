@@ -380,7 +380,12 @@ class BackupRepository {
       '投资理财',
       '总负债',
       '净资产',
-      for (final account in accounts) _escapeCsvTextCell(account.name),
+      for (final account in accounts)
+        _escapeCsvTextCell(
+          account.includeInTotal
+              ? account.name
+              : '${account.name} [未计入]',
+        ),
     ];
 
     final index = _valuationEngine.buildIndex(snapshots);
@@ -422,9 +427,12 @@ class BackupRepository {
     required List<AccountImportPlan> plans,
     required ImportConflictPolicy conflictPolicy,
     required String sourceLabel,
+    String? todayKey,
     DateTime? now,
   }) async {
-    final timestamp = DateKey.formatUtcTimestamp(now ?? DateTime.now());
+    final effectiveNow = now ?? DateTime.now();
+    final effectiveTodayKey = todayKey ?? DateKey.today(now: effectiveNow);
+    final timestamp = DateKey.formatUtcTimestamp(effectiveNow);
     final cleanedLabel = sourceLabel.trim().isEmpty ? '表格' : sourceLabel.trim();
 
     return _db.transaction(() async {
@@ -492,6 +500,9 @@ class BackupRepository {
 
         for (final dateKey in sortedDates) {
           DateKey.parse(dateKey);
+          if (DateKey.isAfter(dateKey, effectiveTodayKey)) {
+            continue;
+          }
           final nextCents = deduped[dateKey]!;
           final pair = (targetAccountId, dateKey);
           final existingSameDay = existingBalanceByPair[pair];

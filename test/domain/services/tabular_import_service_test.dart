@@ -243,5 +243,32 @@ void main() {
       expect(cmb.homogeneousSnapshots, isEmpty);
       expect(cmb.modeBDailyDeltas.single.cashFlowDeltaCents, -3000);
     });
+
+    test('Qianji bill preserves regular flows before and after 平账 on the same account', () {
+      const qianjiCsv = '时间,分类,类型,金额,账户1,账户2,备注\n'
+          '2026-12-10 12:00:00,餐饮,支出,15.00,微信零钱通,,午餐\n'
+          '2026-12-09 10:00:00,红包,收入,20.00,微信零钱通,,红包\n'
+          '2026-12-08 18:00:00,其它,收入,16.00,微信零钱通,,平账(215.0 ~ 231.0)\n'
+          '2026-12-07 09:00:00,购物,支出,30.00,微信零钱通,,日用品\n';
+
+      final parsed = service.parseFile(
+        fileName: 'qianji_mixed.csv',
+        bytes: utf8Bytes(qianjiCsv),
+        todayKey: todayKey,
+      );
+
+      final lqt = parsed.accounts.singleWhere((a) => a.sourceName == '微信零钱通');
+      expect(lqt.isModeB, isFalse);
+      expect(
+        lqt.homogeneousSnapshots,
+        const [
+          ImportedDaySnapshot(dateKey: '2026-12-06', balanceCents: 24500),
+          ImportedDaySnapshot(dateKey: '2026-12-07', balanceCents: 21500),
+          ImportedDaySnapshot(dateKey: '2026-12-08', balanceCents: 23100),
+          ImportedDaySnapshot(dateKey: '2026-12-09', balanceCents: 25100),
+          ImportedDaySnapshot(dateKey: '2026-12-10', balanceCents: 23600),
+        ],
+      );
+    });
   });
 }
