@@ -1,0 +1,480 @@
+import 'package:clear_asset/app/app.dart';
+import 'package:clear_asset/app/navigation_shell.dart';
+import 'package:clear_asset/core/theme/app_colors.dart';
+import 'package:clear_asset/core/theme/app_theme.dart';
+import 'package:clear_asset/core/theme/semantic_colors.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/data/db/app_database.dart';
+import 'package:clear_asset/data/repositories/account_repository.dart';
+import 'package:clear_asset/data/repositories/backup_repository.dart';
+import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
+import 'package:clear_asset/data/repositories/settings_repository.dart';
+import 'package:clear_asset/domain/models/asset_category.dart';
+import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/features/assets/assets_providers.dart';
+import 'package:clear_asset/features/settings/archived_accounts_screen.dart';
+import 'package:clear_asset/features/settings/privacy_lock_gate.dart';
+import 'package:clear_asset/features/settings/settings_providers.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _FakeBiometricAuthenticator implements BiometricAuthenticator {
+  bool supported = true;
+  bool authResult = true;
+  int authenticateCalls = 0;
+
+  @override
+  Future<bool> isSupported() async => supported;
+
+  @override
+  Future<bool> authenticate({required String reason}) async {
+    authenticateCalls++;
+    return authResult;
+  }
+}
+
+class _FakeBackupFilePort implements BackupFilePort {
+  String? lastExportedFileName;
+  String? lastExportedContent;
+  String? lastExportedMimeType;
+  String? nextPickedJson;
+
+  @override
+  Future<void> exportFile({
+    required String fileName,
+    required String content,
+    required String mimeType,
+    String? subject,
+  }) async {
+    lastExportedFileName = fileName;
+    lastExportedContent = content;
+    lastExportedMimeType = mimeType;
+  }
+
+  @override
+  Future<String?> pickJsonContent() async => nextPickedJson;
+}
+
+void main() {
+  const todayKey = '2026-12-12';
+  late AppDatabase db;
+  late AccountRepository accountRepo;
+  late SettingsRepository settingsRepo;
+  late PayCycleRepository payCycleRepo;
+  late BackupRepository backupRepo;
+  late _FakeBiometricAuthenticator fakeAuth;
+  late _FakeBackupFilePort fakeBackupPort;
+  bool dbClosed = false;
+
+  setUp(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    dbClosed = false;
+    db = AppDatabase(NativeDatabase.memory());
+    accountRepo = AccountRepository(db);
+    settingsRepo = SettingsRepository(db);
+    payCycleRepo = PayCycleRepository(db);
+    backupRepo = BackupRepository(db);
+    fakeAuth = _FakeBiometricAuthenticator();
+    fakeBackupPort = _FakeBackupFilePort();
+  });
+
+  tearDown(() async {
+    if (!dbClosed) {
+      await db.close().timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+  });
+
+  Future<void> cleanupTreeAndDb(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 1));
+    dbClosed = true;
+    await tester.runAsync(() => db.close());
+  }
+
+  Future<void> pumpClearAssetApp(
+    WidgetTester tester, {
+    String today = todayKey,
+  }) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          todayKeyProvider.overrideWithValue(today),
+          biometricAuthenticatorProvider.overrideWithValue(fakeAuth),
+          backupPortProvider.overrideWithValue(fakeBackupPort),
+        ],
+        child: const ClearAssetApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> scrollAndTap(
+    WidgetTester tester,
+    Finder target, {
+    Finder? scrollable,
+  }) async {
+    final targetScrollable = (scrollable ?? find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(
+      target,
+      200,
+      scrollable: targetScrollable,
+    );
+    Scrollable.ensureVisible(
+      tester.element(target),
+      alignment: 0.3,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Toggling ThemeMode and GainLossColorScheme updates AppTheme and persists to SettingsRepository',
+    (tester) async {
+      await pumpClearAssetApp(tester);
+
+      // Navigate to Settings tab ('我的')
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+
+      // Switch ThemeMode to Dark ('深色')
+      await scrollAndTap(
+        tester,
+        find.text('深色'),
+        scrollable: find.descendant(
+          of: find.byKey(const Key('settings_list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+
+      final appWidget = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(appWidget.themeMode, ThemeMode.dark);
+
+      final ctxAfterDark = tester.element(find.byKey(const Key('settings_list')));
+      expect(Theme.of(ctxAfterDark).brightness, Brightness.dark);
+      expect(
+        SemanticColors.of(ctxAfterDark).positive,
+        AppColors.darkGreen,
+      );
+
+      // Switch GainLossColorScheme to Red-Up / Green-Down ('红涨绿跌')
+      await scrollAndTap(
+        tester,
+        find.text('红涨绿跌'),
+        scrollable: find.descendant(
+          of: find.byKey(const Key('settings_list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+
+      final ctxAfterScheme =
+          tester.element(find.byKey(const Key('settings_list')));
+      expect(
+        SemanticColors.of(ctxAfterScheme).positive,
+        AppColors.darkRed,
+      );
+      expect(
+        SemanticColors.of(ctxAfterScheme).negative,
+        AppColors.darkGreen,
+      );
+
+      final savedPrefs = await tester.runAsync(settingsRepo.getPreferences);
+      expect(savedPrefs?.themeMode, ThemeMode.dark);
+      expect(
+        savedPrefs?.gainLossScheme,
+        GainLossColorScheme.redUpGreenDown,
+      );
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'PrivacyLockGate blocks UI when enabled until injected authenticator returns true, and shows privacy overlay on lifecycle pause',
+    (tester) async {
+      await tester.runAsync(() async {
+        await settingsRepo.updatePreferences(
+          const AppPreferences(biometricLockEnabled: true),
+        );
+      });
+      fakeAuth.authResult = false;
+
+      await pumpClearAssetApp(tester);
+
+      // Shield is displayed and blocks underlying NavigationShell interactions
+      expect(find.byKey(const Key('privacy_lock_shield')), findsOneWidget);
+      expect(find.text('净界已锁定'), findsOneWidget);
+      expect(find.byKey(const Key('privacy_unlock_button')), findsOneWidget);
+
+      // Attempting to tap NavigationShell tab behind shield does nothing
+      await tester.tap(find.text('图表'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('privacy_lock_shield')), findsOneWidget);
+
+      // Now allow biometric auth and tap unlock
+      fakeAuth.authResult = true;
+      await tester.tap(find.byKey(const Key('privacy_unlock_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('privacy_lock_shield')), findsNothing);
+      expect(find.byType(NavigationShell), findsOneWidget);
+
+      // Backgrounding immediately shows privacy curtain to prevent app-switcher leaks
+      fakeAuth.authResult = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(find.byKey(const Key('privacy_lock_shield')), findsOneWidget);
+      expect(find.text('净界已锁定'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      // Resuming with auth failure keeps shield up until unlocked
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('privacy_lock_shield')), findsOneWidget);
+
+      // Succeeding auth unlocks again
+      fakeAuth.authResult = true;
+      await tester.tap(find.byKey(const Key('privacy_unlock_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('privacy_lock_shield')), findsNothing);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'PrivacyLockGate renders child directly when disabled and invalidates todayKeyProvider on resume',
+    (tester) async {
+      var observedDay = '2026-12-12';
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            todayKeyProvider.overrideWith((ref) => observedDay),
+            biometricAuthenticatorProvider.overrideWithValue(fakeAuth),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(GainLossColorScheme.greenUpRedDown),
+            builder: (context, child) => PrivacyLockGate(
+              child: child ?? const SizedBox.shrink(),
+            ),
+            home: Consumer(
+              builder: (context, ref, _) => Scaffold(
+                body: Text('DAY:${ref.watch(todayKeyProvider)}'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('DAY:2026-12-12'), findsOneWidget);
+      expect(find.byKey(const Key('privacy_lock_shield')), findsNothing);
+      expect(fakeAuth.authenticateCalls, 0);
+
+      observedDay = '2026-12-13';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('DAY:2026-12-13'), findsOneWidget);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'ArchivedAccountsScreen restores an archived account back to active list and supports log preview and hard delete',
+    (tester) async {
+      late String restoreId;
+      late String deleteId;
+      await tester.runAsync(() async {
+        restoreId = await accountRepo.createAccount(
+          name: '旧招行卡',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 250000,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 10),
+        );
+        await accountRepo.archiveAccountWithZero(
+          restoreId,
+          archiveDateKey: todayKey,
+          now: DateTime(2026, 12, 12, 10),
+        );
+
+        deleteId = await accountRepo.createAccount(
+          name: '废弃钱包',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF10B981,
+          initialBalanceCents: 0,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 11),
+        );
+        await accountRepo.archiveAccountWithZero(
+          deleteId,
+          archiveDateKey: todayKey,
+          now: DateTime(2026, 12, 12, 11),
+        );
+      });
+
+      await pumpClearAssetApp(tester);
+
+      // Navigate to Settings -> Archived Accounts
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('archived_accounts_tile')),
+        scrollable: find.descendant(
+          of: find.byKey(const Key('settings_list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+
+      expect(find.byType(ArchivedAccountsScreen), findsOneWidget);
+      expect(find.text('旧招行卡'), findsOneWidget);
+      expect(find.text('废弃钱包'), findsOneWidget);
+
+      // View edit logs for 旧招行卡
+      await tester.tap(find.byKey(Key('view_logs_$restoreId')));
+      await tester.pumpAndSettle();
+      expect(find.text('归档清零'), findsOneWidget);
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pumpAndSettle();
+
+      // Restore 旧招行卡
+      await tester.tap(find.byKey(Key('restore_account_$restoreId')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('旧招行卡'), findsNothing);
+      final activeAfterRestore =
+          await tester.runAsync(() => accountRepo.watchActiveAccounts().first);
+      expect(activeAfterRestore?.map((a) => a.id), contains(restoreId));
+
+      // Permanently delete 废弃钱包 with destructive confirmation
+      await tester.tap(find.byKey(Key('hard_delete_$deleteId')));
+      await tester.pumpAndSettle();
+      expect(find.text('永久删除账户'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('confirm_hard_delete_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('废弃钱包'), findsNothing);
+      final allAccounts = await tester.runAsync(accountRepo.getAllAccounts);
+      expect(allAccounts?.any((a) => a.id == deleteId), isFalse);
+
+      // Navigate back to Assets tab and verify restored account is visible
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('资产'));
+      await tester.pumpAndSettle();
+      expect(find.text('旧招行卡'), findsOneWidget);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'SettingsScreen checks biometric support, initializes hideAmountsOnLaunch, edits payday, and handles backup validation',
+    (tester) async {
+      await tester.runAsync(() async {
+        await settingsRepo.updatePreferences(
+          const AppPreferences(hideAmountsOnLaunch: true),
+        );
+        await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 100000,
+          initialDateKey: todayKey,
+          now: DateTime(2026, 12, 12, 9),
+        );
+      });
+
+      fakeAuth.supported = false;
+      await pumpClearAssetApp(tester);
+
+      // Initial amount is masked on launch
+      expect(find.text(AmountText.maskedPlaceholder), findsWidgets);
+
+      // Navigate to Settings
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+
+      final settingsScrollable = find.descendant(
+        of: find.byKey(const Key('settings_list')),
+        matching: find.byType(Scrollable),
+      );
+
+      // Biometric lock refuses when unsupported
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('biometric_lock_switch')),
+        scrollable: settingsScrollable,
+      );
+      expect(find.textContaining('不支持'), findsOneWidget);
+      var prefs = await tester.runAsync(settingsRepo.getPreferences);
+      expect(prefs?.biometricLockEnabled, isFalse);
+
+      // Open Payday settings sheet and save payday on 15th
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('payday_settings_tile')),
+        scrollable: settingsScrollable,
+      );
+      await tester.tap(find.byKey(const Key('settings_payday_enabled_switch')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('settings_payday_salary_field')),
+        '12000',
+      );
+      await tester.tap(find.byKey(const Key('settings_payday_save_button')));
+      await tester.pumpAndSettle();
+
+      final paydayCfg = await tester.runAsync(payCycleRepo.getConfig);
+      expect(paydayCfg?.paydayEnabled, isTrue);
+      expect(paydayCfg?.defaultSalaryCents, 1200000);
+
+      // Export CSV
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('export_csv_tile')),
+        scrollable: settingsScrollable,
+      );
+      expect(fakeBackupPort.lastExportedFileName, endsWith('.csv'));
+      expect(fakeBackupPort.lastExportedContent, contains('招商银行'));
+
+      // Invalid JSON restore shows graceful SnackBar
+      fakeBackupPort.nextPickedJson = '{"schemaVersion": 999}';
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('restore_json_tile')),
+        scrollable: settingsScrollable,
+      );
+      expect(find.textContaining('校验失败'), findsOneWidget);
+
+      // Valid JSON restore shows BackupSummary dialog and restores
+      final validJson = await tester.runAsync(() => backupRepo.exportJson());
+      fakeBackupPort.nextPickedJson = validJson;
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('restore_json_tile')),
+        scrollable: settingsScrollable,
+      );
+      expect(find.byKey(const Key('confirm_restore_button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('confirm_restore_button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('恢复成功'), findsOneWidget);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+}
