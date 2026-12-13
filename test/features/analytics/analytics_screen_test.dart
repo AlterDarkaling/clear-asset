@@ -1,0 +1,613 @@
+import 'package:clear_asset/app/navigation_shell.dart';
+import 'package:clear_asset/core/theme/app_theme.dart';
+import 'package:clear_asset/core/theme/semantic_colors.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/core/widgets/frosted_container.dart';
+import 'package:clear_asset/data/db/app_database.dart';
+import 'package:clear_asset/data/repositories/account_repository.dart';
+import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
+import 'package:clear_asset/data/repositories/snapshot_repository.dart';
+import 'package:clear_asset/domain/models/asset_category.dart';
+import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/features/analytics/analytics_screen.dart';
+import 'package:clear_asset/features/assets/assets_providers.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:fl_chart/fl_chart.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  const todayKey = '2026-12-12';
+  late AppDatabase db;
+  late AccountRepository accountRepo;
+  late SnapshotRepository snapshotRepo;
+  late PayCycleRepository payCycleRepo;
+  bool dbClosed = false;
+
+  setUp(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    dbClosed = false;
+    db = AppDatabase(NativeDatabase.memory());
+    accountRepo = AccountRepository(db);
+    snapshotRepo = SnapshotRepository(db);
+    payCycleRepo = PayCycleRepository(db);
+  });
+
+  tearDown(() async {
+    if (!dbClosed) {
+      await db.close().timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+  });
+
+  Future<void> cleanupTreeAndDb(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 1));
+    dbClosed = true;
+    await tester.runAsync(() => db.close());
+  }
+
+  Future<void> pumpAnalytics(
+    WidgetTester tester, {
+    bool masked = false,
+    GainLossColorScheme colorScheme = GainLossColorScheme.greenUpRedDown,
+    bool insideShell = false,
+  }) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          todayKeyProvider.overrideWithValue(todayKey),
+          if (masked)
+            amountMaskedProvider.overrideWith(_AlwaysMaskedNotifier.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(colorScheme),
+          home: insideShell
+              ? const NavigationShell(
+                  initialIndex: 1,
+                  analyticsPage: AnalyticsScreen(),
+                )
+              : const AnalyticsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> scrollUntilFound(
+    WidgetTester tester,
+    Finder target,
+    Finder listFinder,
+  ) async {
+    final scrollable = find
+        .descendant(
+          of: listFinder,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(target, 250, scrollable: scrollable);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> seedMultiMonthPortfolio() async {
+    final now = DateTime(2026, 12, 12, 10, 0);
+    final cmbId = await accountRepo.createAccount(
+      name: '招商银行',
+      category: AssetCategory.liquid,
+      iconKey: 'cmb',
+      accentColor: 0xFFE60012,
+      initialBalanceCents: 1000000, // 10,000.00
+      initialDateKey: '2026-11-30',
+      now: now,
+    );
+    final fundId = await accountRepo.createAccount(
+      name: '沪深300基金',
+      category: AssetCategory.investment,
+      iconKey: 'fund',
+      accentColor: 0xFF7C3AED,
+      initialBalanceCents: 500000, // 5,000.00
+      initialDateKey: '2026-11-30',
+      now: now.add(const Duration(minutes: 1)),
+    );
+    final cardId = await accountRepo.createAccount(
+      name: '招行信用卡',
+      category: AssetCategory.liability,
+      iconKey: 'credit_card',
+      accentColor: 0xFFE11D48,
+      initialBalanceCents: 200000, // 2,000.00
+      initialDateKey: '2026-11-30',
+      now: now.add(const Duration(minutes: 2)),
+    );
+
+    // Dec 5 trough: liquid drops to 9,000.00, card grows to 3,000.00 -> NW = 11,000.00
+    await snapshotRepo.upsertDailyBalance(
+      accountId: cmbId,
+      recordDate: '2026-12-05',
+      balanceCents: 900000,
+      now: now.add(const Duration(minutes: 3)),
+    );
+    await snapshotRepo.upsertDailyBalance(
+      accountId: cardId,
+      recordDate: '2026-12-05',
+      balanceCents: 300000,
+      now: now.add(const Duration(minutes: 4)),
+    );
+
+    // Dec 10 peak: liquid rises to 18,000.00, fund rises to 5,500.00, card = 3,000.00 -> NW = 20,500.00
+    await snapshotRepo.upsertDailyBalance(
+      accountId: cmbId,
+      recordDate: '2026-12-10',
+      balanceCents: 1800000,
+      now: now.add(const Duration(minutes: 5)),
+    );
+    await snapshotRepo.upsertDailyBalance(
+      accountId: fundId,
+      recordDate: '2026-12-10',
+      balanceCents: 550000,
+      now: now.add(const Duration(minutes: 6)),
+    );
+
+    // Dec 12 end: liquid = 14,000.00, fund = 5,500.00, card = 2,500.00 -> NW = 17,000.00
+    await snapshotRepo.upsertDailyBalance(
+      accountId: cmbId,
+      recordDate: '2026-12-12',
+      balanceCents: 1400000,
+      now: now.add(const Duration(minutes: 7)),
+    );
+    await snapshotRepo.upsertDailyBalance(
+      accountId: cardId,
+      recordDate: '2026-12-12',
+      balanceCents: 250000,
+      now: now.add(const Duration(minutes: 8)),
+    );
+  }
+
+  group('AnalyticsScreen segmented navigation & bottom clearance', () {
+    testWidgets(
+      'AnalyticsScreen switches cleanly across 走势与结构, 月度总结, and 消费推算',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester, insideShell: true);
+
+        expect(
+          find.byType(CupertinoSlidingSegmentedControl<int>),
+          findsOneWidget,
+        );
+        expect(find.text('走势与结构'), findsOneWidget);
+        expect(find.text('月度总结'), findsOneWidget);
+        expect(find.text('消费推算'), findsOneWidget);
+
+        // Default tab: TrendStructureTab
+        expect(find.byKey(const Key('trend_structure_list')), findsOneWidget);
+        final trendList = tester.widget<ListView>(
+          find.byKey(const Key('trend_structure_list')),
+        );
+        expect(
+          (trendList.padding! as EdgeInsets).bottom,
+          greaterThanOrEqualTo(112),
+        );
+
+        // Switch to 月度总结
+        await tester.tap(find.text('月度总结'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('monthly_summary_list')), findsOneWidget);
+        expect(find.text('2026年12月'), findsOneWidget);
+
+        // Switch to 消费推算
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('payday_expense_list')), findsOneWidget);
+        expect(find.text('启用发薪周期推算'), findsOneWidget);
+
+        // Switch back to 走势与结构
+        await tester.tap(find.text('走势与结构'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('trend_structure_list')), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+  });
+
+  group('TrendStructureTab safety & charts', () {
+    testWidgets(
+      'TrendStructureTab handles empty state, single-day user state, and negative net worth without layout/chart exceptions',
+      (WidgetTester tester) async {
+        // 1. Empty state (0 accounts, 0 snapshots)
+        await pumpAnalytics(tester);
+        expect(find.byKey(const Key('trend_chart_card')), findsOneWidget);
+        expect(find.textContaining('暂无'), findsAtLeastNWidgets(1));
+        expect(tester.takeException(), isNull);
+
+        // 2. Single-day user state with flat values
+        final now = DateTime(2026, 12, 12, 9, 0);
+        final cashId = await accountRepo.createAccount(
+          name: '现金',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF10B981,
+          initialBalanceCents: 0,
+          initialDateKey: todayKey,
+          now: now,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(LineChart), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // 3. Negative net worth state (0 assets + liability -> >100% debt ratio)
+        await accountRepo.createAccount(
+          name: '消费贷',
+          category: AssetCategory.liability,
+          iconKey: 'debt',
+          accentColor: 0xFFF43F5E,
+          initialBalanceCents: 500000,
+          initialDateKey: todayKey,
+          now: now.add(const Duration(minutes: 1)),
+        );
+        // Archive zero-balance liquid account so assets = 0, liability = 5000
+        await accountRepo.archiveAccountWithZero(
+          cashId,
+          archiveDateKey: todayKey,
+          now: now,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(LineChart), findsOneWidget);
+        // Switch metric to 负债 and verify liability pie & ranking render
+        await tester.tap(find.text('负债').first);
+        await tester.pumpAndSettle();
+        expect(find.byType(PieChart), findsOneWidget);
+        expect(find.text('消费贷'), findsAtLeastNWidgets(1));
+        expect(tester.takeException(), isNull);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'TrendStructureTab renders LineChart, PieChart, BarChart, account ranking, and masks all amounts when amountMaskedProvider is true',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester, masked: false);
+
+        expect(find.byType(LineChart), findsOneWidget);
+        expect(find.byType(PieChart), findsOneWidget);
+
+        // Scroll to stacked BarChart and Account Ranking
+        final listFinder = find.byKey(const Key('trend_structure_list'));
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('monthly_stacked_chart_card')),
+          listFinder,
+        );
+        expect(find.byType(BarChart), findsOneWidget);
+
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('account_ranking_card')),
+          listFinder,
+        );
+        expect(find.text('招商银行'), findsAtLeastNWidgets(1));
+        expect(find.text('沪深300基金'), findsAtLeastNWidgets(1));
+
+        // Toggle privacy mask via eye button and verify no amounts leak
+        await tester.tap(find.byKey(const Key('analytics_eye_toggle_button')));
+        await tester.pumpAndSettle();
+        expect(find.text(AmountText.maskedPlaceholder), findsAtLeastNWidgets(3));
+        expect(find.text('¥14,000.00'), findsNothing);
+        expect(find.text('¥19,500.00'), findsNothing);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'TrendStructureTab shows FrostedContainer tooltip on LineChart touch',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester);
+
+        final lineChartFinder = find.byType(LineChart);
+        expect(lineChartFinder, findsOneWidget);
+
+        final chartCenter = tester.getCenter(lineChartFinder);
+        await tester.tapAt(chartCenter);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('trend_chart_card')),
+            matching: find.byType(FrostedContainer),
+          ),
+          findsOneWidget,
+        );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+  });
+
+  group('MonthlySummaryTab', () {
+    testWidgets(
+      'MonthlySummaryTab displays net change, peak/trough dates, and account delta ranking respecting SemanticColors',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(
+          tester,
+          colorScheme: GainLossColorScheme.greenUpRedDown,
+        );
+
+        await tester.tap(find.text('月度总结'));
+        await tester.pumpAndSettle();
+
+        // Next month button disabled on current month (2026年12月)
+        final nextBtn = tester.widget<IconButton>(
+          find.byKey(const Key('next_month_button')),
+        );
+        expect(nextBtn.onPressed, isNull);
+
+        // Baseline Nov 30 NW = 10,000 + 5,000 - 2,000 = 13,000.00
+        // End Dec 12 NW = 14,000 + 5,500 - 2,500 = 17,000.00 -> net change = +4,000.00
+        expect(find.text('¥17,000.00'), findsOneWidget);
+        final heroNetChange = find.descendant(
+          of: find.byKey(const Key('monthly_summary_hero_card')),
+          matching: find.text('+¥4,000.00'),
+        );
+        expect(heroNetChange, findsOneWidget);
+
+        // Peak Dec 10 = 20,500.00, Trough Dec 5 = 11,000.00
+        expect(find.text('¥20,500.00'), findsOneWidget);
+        expect(find.textContaining('2026-12-10'), findsOneWidget);
+        expect(find.text('¥11,000.00'), findsOneWidget);
+        expect(find.textContaining('2026-12-05'), findsOneWidget);
+
+        // Verify positive SemanticColors color on +¥4,000.00
+        final context = tester.element(heroNetChange);
+        final semantic = SemanticColors.of(context);
+        final deltaText = tester.widget<Text>(heroNetChange);
+        expect(deltaText.style?.color, semantic.positive);
+
+        // Account delta ranking: 招商银行 +4,000.00, 沪深300基金 +500.00, 招行信用卡 +500.00
+        final listFinder = find.byKey(const Key('monthly_summary_list'));
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('monthly_account_delta_card')),
+          listFinder,
+        );
+        expect(find.text('招商银行'), findsOneWidget);
+        expect(find.text('沪深300基金'), findsOneWidget);
+        expect(find.text('招行信用卡'), findsOneWidget);
+
+        // Navigate to previous month (2026年11月) and verify next button enables
+        final scrollable = find.descendant(
+          of: listFinder,
+          matching: find.byType(Scrollable),
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('prev_month_button')),
+          -250,
+          scrollable: scrollable,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('prev_month_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('2026年11月'), findsOneWidget);
+
+        final enabledNext = tester.widget<IconButton>(
+          find.byKey(const Key('next_month_button')),
+        );
+        expect(enabledNext.onPressed, isNotNull);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+  });
+
+  group('PaydayExpenseTab', () {
+    testWidgets(
+      'PaydayExpenseTab shows onboarding when unconfigured; after saving payday config, displays cycle breakdown, 1-tap salary confirm button, and updates spending immediately when salary is confirmed',
+      (WidgetTester tester) async {
+        // Seed liquid account around payday 10 (Dec 9 = 10,000, Dec 12 = 14,000)
+        final now = DateTime(2026, 12, 12, 10, 0);
+        final cmbId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 1000000, // 10,000.00 on Dec 9
+          initialDateKey: '2026-12-09',
+          now: now,
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: cmbId,
+          recordDate: '2026-12-12',
+          balanceCents: 1400000, // 14,000.00 on Dec 12 -> +4,000.00 liquid delta
+          now: now.add(const Duration(minutes: 1)),
+        );
+
+        await pumpAnalytics(tester);
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        // Unconfigured onboarding shown
+        expect(find.byKey(const Key('payday_onboarding_card')), findsOneWidget);
+        expect(find.text('启用发薪周期推算'), findsOneWidget);
+
+        // Pick payday 10 & enter default monthly salary 8000
+        await tester.tap(find.byKey(const Key('payday_day_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('每月 10 日').last);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('default_salary_field')),
+          '8000',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('启用发薪周期推算'));
+        await tester.pumpAndSettle();
+
+        // Configured view visible: cycle 12.10 – 01.09
+        expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
+        expect(find.textContaining('12.10'), findsOneWidget);
+        expect(find.text('已确认收入 − 流动净资产净增 = 推算支出'), findsOneWidget);
+
+        // Before confirming salary: inflow = 0, liquid delta = +4,000 -> spending = -4,000 (triggers gentle negative banner)
+        expect(
+          find.byKey(const Key('negative_spending_banner')),
+          findsOneWidget,
+        );
+
+        // 1-tap salary confirm button visible
+        final confirmBtn = find.byKey(const Key('confirm_salary_button'));
+        expect(confirmBtn, findsOneWidget);
+        expect(find.textContaining('一键确认本月工资'), findsOneWidget);
+
+        await tester.tap(confirmBtn);
+        await tester.pumpAndSettle();
+
+        // After confirming 8,000 salary: 8,000 - 4,000 = 4,000.00 spending, 50.0% savings rate!
+        expect(find.byKey(const Key('confirm_salary_button')), findsNothing);
+        expect(find.byKey(const Key('negative_spending_banner')), findsNothing);
+        expect(find.text('¥4,000.00'), findsAtLeastNWidgets(1));
+        expect(find.textContaining('50.0%'), findsOneWidget);
+
+        // Verify config persisted in DB
+        final savedConfig = await payCycleRepo.getConfig();
+        expect(savedConfig.paydayEnabled, isTrue);
+        expect(savedConfig.paydayDay, 10);
+        expect(savedConfig.defaultSalaryCents, 800000);
+
+        // Add another adjustment via '+ 补充记录' sheet (toInvestment 1000 -> spending stays 4000? No: netExternalInflow decreases by 1000? Wait: toInvestment = 1000 reduces netExternalInflow to 7000 -> estimatedSpending = 7000 - 4000 = 3000)
+        final listFinder = find.byKey(const Key('payday_expense_list'));
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('add_adjustment_button')),
+          listFinder,
+        );
+        await tester.tap(find.byKey(const Key('add_adjustment_button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('转入投资'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(TextField),
+          ).first,
+          '1000',
+        );
+        await tester.tap(find.text('保存记录'));
+        await tester.pumpAndSettle();
+
+        // Scroll back up to verify hero card updated to ¥3,000.00
+        final listScrollable = find
+            .descendant(
+              of: listFinder,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('payday_spending_hero_card')),
+          -250,
+          scrollable: listScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('¥3,000.00'), findsAtLeastNWidgets(1));
+
+        // Scroll to 6-cycle comparison BarChart
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('payday_cycles_chart_card')),
+          listFinder,
+        );
+        expect(find.byType(BarChart), findsOneWidget);
+
+        // Delete the transfer adjustment and verify spending returns to ¥4,000.00
+        await tester.scrollUntilVisible(
+          find.byIcon(Icons.delete_outline_rounded).last,
+          -250,
+          scrollable: listScrollable,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded).last);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('payday_spending_hero_card')),
+          -250,
+          scrollable: listScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('¥4,000.00'), findsAtLeastNWidgets(1));
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'MonthlySummaryTab renders >100% debt ratio on negative net worth and masks amounts in MonthlySummaryTab and PaydayExpenseTab',
+      (WidgetTester tester) async {
+        final now = DateTime(2026, 12, 12, 10, 0);
+        await accountRepo.createAccount(
+          name: '消费贷',
+          category: AssetCategory.liability,
+          iconKey: 'debt',
+          accentColor: 0xFFF43F5E,
+          initialBalanceCents: 500000,
+          initialDateKey: '2026-12-01',
+          now: now,
+        );
+        await payCycleRepo.saveConfig(
+          const PaydayConfig(
+            paydayEnabled: true,
+            paydayDay: 10,
+            shiftWeekendToFriday: true,
+            defaultSalaryCents: 800000,
+          ),
+        );
+
+        await pumpAnalytics(tester, masked: true);
+
+        // MonthlySummaryTab masked + >100% debt ratio
+        await tester.tap(find.text('月度总结'));
+        await tester.pumpAndSettle();
+        expect(find.text('>100%'), findsOneWidget);
+        expect(find.text(AmountText.maskedPlaceholder), findsAtLeastNWidgets(3));
+        expect(find.text('¥5,000.00'), findsNothing);
+
+        // PaydayExpenseTab masked + cycle navigation < / >
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+        expect(find.text(AmountText.maskedPlaceholder), findsAtLeastNWidgets(4));
+        expect(find.text('¥8,000.00'), findsNothing);
+
+        final nextBtn = tester.widget<IconButton>(
+          find.byKey(const Key('next_cycle_button')),
+        );
+        expect(nextBtn.onPressed, isNull);
+
+        await tester.tap(find.byKey(const Key('prev_cycle_button')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<IconButton>(find.byKey(const Key('next_cycle_button')))
+              .onPressed,
+          isNotNull,
+        );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+  });
+}
+
+class _AlwaysMaskedNotifier extends AmountMaskedNotifier {
+  @override
+  bool build() => true;
+}
