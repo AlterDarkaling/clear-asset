@@ -59,6 +59,7 @@ app.*.map.json
 
 # Agent handoff docs — local only, never commit
 /AGENTS.md
+/MEMORY.md
 /AGENT_OPERATIONS.md
 /.memory/
 /.antigravityignore
