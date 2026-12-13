@@ -211,6 +211,37 @@ void main() {
       expect(result.clampedNegativeDaysCount, 1);
       expect(result.snapshots.first.balanceCents, 0);
       expect(result.snapshots.last.balanceCents, 100000);
+      expect(parsed.format.shortNote, '钱迹账单');
+    });
+
+    test('Qianji bill extracts exact balances from 平账 notes while keeping regular flow accounts in Mode B', () {
+      const qianjiCsv = '时间,分类,类型,金额,账户1,账户2,备注\n'
+          '2026-12-08 09:00:00,其它,支出,255.00,微信零钱通,,平账(470.0 ~ 215.0)\n'
+          '2026-12-08 18:00:00,其它,收入,16.00,微信零钱通,,平账(215.0 ~ 231.0)\n'
+          '2026-12-10 12:00:00,其它,支出,10.00,微信零钱通,,平账(231.0 ~ 221.0)\n'
+          '2026-12-12 08:00:00,餐饮,支出,30.00,招商银行,,早餐\n';
+
+      final parsed = service.parseFile(
+        fileName: 'qianji_reconcile.csv',
+        bytes: utf8Bytes(qianjiCsv),
+        todayKey: todayKey,
+      );
+
+      expect(parsed.format, ImportSourceFormat.qianjiBill);
+      final lqt = parsed.accounts.firstWhere((a) => a.sourceName == '微信零钱通');
+      expect(lqt.isModeB, isFalse);
+      expect(
+        lqt.homogeneousSnapshots,
+        const [
+          ImportedDaySnapshot(dateKey: '2026-12-08', balanceCents: 23100),
+          ImportedDaySnapshot(dateKey: '2026-12-10', balanceCents: 22100),
+        ],
+      );
+
+      final cmb = parsed.accounts.firstWhere((a) => a.sourceName == '招商银行');
+      expect(cmb.isModeB, isTrue);
+      expect(cmb.homogeneousSnapshots, isEmpty);
+      expect(cmb.modeBDailyDeltas.single.cashFlowDeltaCents, -3000);
     });
   });
 }

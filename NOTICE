@@ -28,4 +28,6 @@ open-source vector icon repositories:
   bank account identification.
 - Payment Logos (`datatrans/payment-logos`), licensed under CC-BY-SA-4.0
   (specifically `unionpay.svg`).
+- Chinese brand marks (`log-z/logos` for JD vector logo, and public e-CNY SVG
+  asset), used strictly for local account identification.
 

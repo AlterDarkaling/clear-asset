@@ -9,6 +9,7 @@ AccountRow _account({
   required String name,
   required AssetCategory category,
   int sortOrder = 0,
+  bool includeInTotal = true,
   bool isArchived = false,
   String? archivedAt,
 }) {
@@ -19,6 +20,7 @@ AccountRow _account({
     iconKey: id,
     accentColor: 0xFF007AFF,
     sortOrder: sortOrder,
+    includeInTotal: includeInTotal,
     isArchived: isArchived,
     archivedAt: archivedAt,
     createdAt: '2025-01-01T00:00:00.000000Z',
@@ -546,21 +548,25 @@ void main() {
             monthKey: '2026-09',
             liquidCents: 60000,
             investmentCents: 90000,
+            liabilityCents: 15000,
           ),
           MonthlyCategoryStackPoint(
             monthKey: '2026-10',
             liquidCents: 110000,
             investmentCents: 90000,
+            liabilityCents: 15000,
           ),
           MonthlyCategoryStackPoint(
             monthKey: '2026-11',
             liquidCents: 110000,
             investmentCents: 110000,
+            liabilityCents: 15000,
           ),
           MonthlyCategoryStackPoint(
             monthKey: '2026-12',
             liquidCents: 125000,
             investmentCents: 110000,
+            liabilityCents: 15000,
           ),
         ]);
 
@@ -660,20 +666,37 @@ void main() {
           _snapshot(accountId: 'cc_zero', date: '2026-12-01', cents: 0),
         ];
 
-        final assetRank = engine.buildAccountRanking(
+        final netWorthRank = engine.buildAccountRanking(
           dateKey: '2026-12-10',
           scope: TrendMetric.netWorth,
           accounts: accounts,
           snapshots: snapshots,
         );
         expect(
-          assetRank.map((e) => e.accountId).toList(),
+          netWorthRank.map((e) => e.accountId).toList(),
+          ['cmb', 'fund', 'cc1', 'wechat', 'cc2', 'empty_active'],
+        );
+        expect(netWorthRank[0].shareRatio, closeTo(500000 / 1400000, 1e-12));
+        expect(netWorthRank[1].shareRatio, closeTo(400000 / 1400000, 1e-12));
+        expect(netWorthRank[2].shareRatio, closeTo(300000 / 1400000, 1e-12));
+        expect(netWorthRank[3].shareRatio, closeTo(100000 / 1400000, 1e-12));
+        expect(netWorthRank[4].shareRatio, closeTo(100000 / 1400000, 1e-12));
+        expect(netWorthRank[5].shareRatio, 0.0);
+
+        final assetOnlyRank = engine.buildAccountRanking(
+          dateKey: '2026-12-10',
+          scope: TrendMetric.totalAsset,
+          accounts: accounts,
+          snapshots: snapshots,
+        );
+        expect(
+          assetOnlyRank.map((e) => e.accountId).toList(),
           ['cmb', 'fund', 'wechat', 'empty_active'],
         );
-        expect(assetRank[0].shareRatio, closeTo(0.5, 1e-12));
-        expect(assetRank[1].shareRatio, closeTo(0.4, 1e-12));
-        expect(assetRank[2].shareRatio, closeTo(0.1, 1e-12));
-        expect(assetRank[3].shareRatio, 0.0);
+        expect(assetOnlyRank[0].shareRatio, closeTo(0.5, 1e-12));
+        expect(assetOnlyRank[1].shareRatio, closeTo(0.4, 1e-12));
+        expect(assetOnlyRank[2].shareRatio, closeTo(0.1, 1e-12));
+        expect(assetOnlyRank[3].shareRatio, 0.0);
 
         final liabRank = engine.buildAccountRanking(
           dateKey: '2026-12-10',
@@ -742,6 +765,68 @@ void main() {
         expect(series.last.dateKey, '2026-12-31');
         // 36 monthly endpoints + earliest Jan 15 2024 = 37 points.
         expect(series.length, 37);
+      },
+    );
+
+    test(
+      'accounts with includeInTotal=false are uniformly excluded from valuation, trend, evolution, and ranking',
+      () {
+        final accounts = [
+          _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
+          _account(
+            id: 'hidden_loan',
+            name: '借出款',
+            category: AssetCategory.liquid,
+            includeInTotal: false,
+          ),
+          _account(
+            id: 'hidden_debt',
+            name: '免息分期',
+            category: AssetCategory.liability,
+            includeInTotal: false,
+          ),
+        ];
+        final snapshots = [
+          _snapshot(accountId: 'cmb', date: '2026-11-30', cents: 100000),
+          _snapshot(accountId: 'hidden_loan', date: '2026-11-30', cents: 500000),
+          _snapshot(accountId: 'hidden_debt', date: '2026-11-30', cents: 200000),
+        ];
+
+        final val = engine.evaluateOn(
+          '2026-12-10',
+          accounts,
+          snapshots,
+        );
+        expect(val.totalLiquidCents, 100000);
+        expect(val.totalAssetCents, 100000);
+        expect(val.totalLiabilityCents, 0);
+        expect(val.netWorthCents, 100000);
+
+        final trend = engine.buildTrendSeries(
+          metric: TrendMetric.netWorth,
+          range: TrendRange.all,
+          todayKey: '2026-12-10',
+          accounts: accounts,
+          snapshots: snapshots,
+        );
+        expect(trend.every((p) => p.valueCents == 100000), isTrue);
+
+        final evo = engine.buildMonthlyCategoryEvolution(
+          todayKey: '2026-12-10',
+          maxMonths: 12,
+          accounts: accounts,
+          snapshots: snapshots,
+        );
+        expect(evo.last.liquidCents, 100000);
+        expect(evo.last.liabilityCents, 0);
+
+        final rank = engine.buildAccountRanking(
+          dateKey: '2026-12-10',
+          scope: TrendMetric.netWorth,
+          accounts: accounts,
+          snapshots: snapshots,
+        );
+        expect(rank.map((e) => e.accountId).toList(), ['cmb']);
       },
     );
   });

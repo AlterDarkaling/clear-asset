@@ -195,25 +195,57 @@ class _TrendLineChartCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          Container(
+            key: const Key('trend_range_bar'),
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: semantic.cardBorder,
+              borderRadius: BorderRadius.circular(12),
+            ),
             child: Row(
               children: [
-                for (final item in TrendRange.values) ...[
-                  ChoiceChip(
-                    label: Text(item.displayName),
-                    selected: item == range,
-                    onSelected: (_) => onSelectRange(item),
-                    side: BorderSide(
-                      color: item == range
-                          ? theme.colorScheme.primary.withValues(alpha: 0.35)
-                          : semantic.cardBorder,
+                for (final item in TrendRange.values)
+                  Expanded(
+                    child: InkWell(
+                      key: Key('range_segment_${item.name}'),
+                      borderRadius: BorderRadius.circular(9),
+                      onTap: () => onSelectRange(item),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: item == range
+                              ? semantic.cardBackground
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(9),
+                          boxShadow: item == range
+                              ? [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.05),
+                                    blurRadius: 4,
+                                    offset: const Offset(0, 1),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Text(
+                          item.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            color: item == range
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
+                            fontWeight: item == range
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
                     ),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  if (item != TrendRange.values.last) const SizedBox(width: 6),
-                ],
               ],
             ),
           ),
@@ -568,6 +600,7 @@ class _MacroStructurePieCard extends StatelessWidget {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
     final isLiability = metric == TrendMetric.totalLiability;
+    final isNetWorth = metric == TrendMetric.netWorth;
 
     final entries = <_PieSliceEntry>[];
     if (isLiability) {
@@ -588,6 +621,41 @@ class _MacroStructurePieCard extends StatelessWidget {
               cents: item.balanceCents,
               ratio: item.shareRatio,
               color: palette[i % palette.length],
+            ),
+          );
+        }
+      }
+    } else if (isNetWorth) {
+      final grossTotal =
+          valuation.totalAssetCents + valuation.totalLiabilityCents;
+      if (grossTotal > 0) {
+        if (valuation.totalLiquidCents > 0) {
+          entries.add(
+            _PieSliceEntry(
+              label: AssetCategory.liquid.displayName,
+              cents: valuation.totalLiquidCents,
+              ratio: valuation.totalLiquidCents / grossTotal,
+              color: semantic.liquid,
+            ),
+          );
+        }
+        if (valuation.totalInvestmentCents > 0) {
+          entries.add(
+            _PieSliceEntry(
+              label: AssetCategory.investment.displayName,
+              cents: valuation.totalInvestmentCents,
+              ratio: valuation.totalInvestmentCents / grossTotal,
+              color: semantic.investment,
+            ),
+          );
+        }
+        if (valuation.totalLiabilityCents > 0) {
+          entries.add(
+            _PieSliceEntry(
+              label: AssetCategory.liability.displayName,
+              cents: valuation.totalLiabilityCents,
+              ratio: valuation.totalLiabilityCents / grossTotal,
+              color: semantic.liability,
             ),
           );
         }
@@ -618,9 +686,15 @@ class _MacroStructurePieCard extends StatelessWidget {
       }
     }
 
-    final centerTitle = isLiability ? '总负债' : '总资产';
-    final centerCents =
-        isLiability ? valuation.totalLiabilityCents : valuation.totalAssetCents;
+    final centerTitle = isLiability
+        ? '总负债'
+        : (isNetWorth ? '净资产' : '总资产');
+    final centerCents = isLiability
+        ? valuation.totalLiabilityCents
+        : (isNetWorth ? valuation.netWorthCents : valuation.totalAssetCents);
+    final cardTitle = isLiability
+        ? '负债结构'
+        : (isNetWorth ? '资产与负债结构' : '资产结构');
 
     return _AnalyticsCard(
       key: const Key('macro_structure_card'),
@@ -628,7 +702,7 @@ class _MacroStructurePieCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            isLiability ? '负债结构' : '资产结构',
+            cardTitle,
             style: theme.textTheme.titleMedium,
           ),
           const SizedBox(height: 14),
@@ -805,8 +879,13 @@ class _MonthlyStackedBarCard extends StatelessWidget {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
 
+    final hasAnyLiability = points.any((p) => p.liabilityCents > 0);
     final totalsYuan = [
-      for (final p in points) (p.liquidCents + p.investmentCents) / 100.0,
+      for (final p in points)
+        math.max(
+          (p.liquidCents + p.investmentCents) / 100.0,
+          p.liabilityCents / 100.0,
+        ),
     ];
     final bounds = computeSafeYBounds(totalsYuan, includeZero: true);
     final yInterval = math.max(1.0, (bounds.maxY - bounds.minY) / 4);
@@ -818,17 +897,24 @@ class _MonthlyStackedBarCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text('资产结构月度演进', style: theme.textTheme.titleMedium),
+              Text('资产与负债演进', style: theme.textTheme.titleMedium),
               const Spacer(),
               _ColorLegendDot(
                 color: semantic.liquid,
                 label: AssetCategory.liquid.displayName,
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               _ColorLegendDot(
                 color: semantic.investment,
                 label: AssetCategory.investment.displayName,
               ),
+              if (hasAnyLiability) ...[
+                const SizedBox(width: 8),
+                _ColorLegendDot(
+                  color: semantic.liability,
+                  label: AssetCategory.liability.displayName,
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 16),
@@ -868,10 +954,14 @@ class _MonthlyStackedBarCard extends StatelessWidget {
                         final investStr = masked
                             ? AmountText.maskedPlaceholder
                             : MoneyParser.formatCents(point.investmentCents);
+                        final debtLine = point.liabilityCents > 0
+                            ? '\n负债: ${masked ? AmountText.maskedPlaceholder : MoneyParser.formatCents(point.liabilityCents)}'
+                            : '';
                         return BarTooltipItem(
                           '${point.monthKey}\n'
                           '流动: $liquidStr\n'
-                          '投资: $investStr',
+                          '投资: $investStr'
+                          '$debtLine',
                           theme.textTheme.bodySmall!.copyWith(
                             color: theme.colorScheme.onSurface,
                             fontSize: 11,
@@ -945,7 +1035,11 @@ class _MonthlyStackedBarCard extends StatelessWidget {
                         point: points[i],
                         liquidColor: semantic.liquid,
                         investmentColor: semantic.investment,
-                        barWidth: points.length <= 6 ? 18 : 12,
+                        liabilityColor: semantic.liability,
+                        showLiabilityRod: hasAnyLiability,
+                        barWidth: points.length <= 6
+                            ? (hasAnyLiability ? 14 : 18)
+                            : (hasAnyLiability ? 9 : 12),
                       ),
                   ],
                 ),
@@ -961,13 +1055,17 @@ class _MonthlyStackedBarCard extends StatelessWidget {
     required MonthlyCategoryStackPoint point,
     required Color liquidColor,
     required Color investmentColor,
+    required Color liabilityColor,
+    required bool showLiabilityRod,
     required double barWidth,
   }) {
     final liquidYuan = point.liquidCents / 100.0;
     final investYuan = point.investmentCents / 100.0;
     final totalYuan = liquidYuan + investYuan;
+    final liabilityYuan = point.liabilityCents / 100.0;
     return BarChartGroupData(
       x: index,
+      barsSpace: showLiabilityRod ? 3 : 0,
       barRods: [
         BarChartRodData(
           toY: totalYuan,
@@ -978,6 +1076,13 @@ class _MonthlyStackedBarCard extends StatelessWidget {
             BarChartRodStackItem(liquidYuan, totalYuan, investmentColor),
           ],
         ),
+        if (showLiabilityRod)
+          BarChartRodData(
+            toY: liabilityYuan,
+            width: math.max(6.0, barWidth * 0.72),
+            color: liabilityColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+          ),
       ],
     );
   }
@@ -1026,6 +1131,11 @@ class _AccountRankingCard extends StatelessWidget {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
     final isLiability = metric == TrendMetric.totalLiability;
+    final title = switch (metric) {
+      TrendMetric.netWorth => '账户排行',
+      TrendMetric.totalAsset => '资产账户排行',
+      TrendMetric.totalLiability => '负债账户排行',
+    };
 
     return _AnalyticsCard(
       key: const Key('account_ranking_card'),
@@ -1033,7 +1143,7 @@ class _AccountRankingCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            isLiability ? '负债账户排行' : '资产账户排行',
+            title,
             style: theme.textTheme.titleMedium,
           ),
           const SizedBox(height: 12),
@@ -1056,6 +1166,7 @@ class _AccountRankingCard extends StatelessWidget {
                   _AccountRankRow(
                     item: items[i],
                     barColor: semantic.forCategory(items[i].category),
+                    showSignedLiability: metric == TrendMetric.netWorth,
                     masked: masked,
                   ),
                   if (i < items.length - 1) const SizedBox(height: 12),
@@ -1072,17 +1183,23 @@ class _AccountRankRow extends StatelessWidget {
   const _AccountRankRow({
     required this.item,
     required this.barColor,
+    required this.showSignedLiability,
     required this.masked,
   });
 
   final AccountBalanceRankItem item;
   final Color barColor;
+  final bool showSignedLiability;
   final bool masked;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
     final ratio = item.shareRatio.clamp(0.0, 1.0);
+    final isNegDisplay =
+        showSignedLiability && item.category == AssetCategory.liability;
+    final displayCents = isNegDisplay ? -item.balanceCents : item.balanceCents;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1119,10 +1236,11 @@ class _AccountRankRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 AmountText(
-                  item.balanceCents,
+                  displayCents,
                   masked: masked,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w600,
+                    color: isNegDisplay ? semantic.liability : null,
                   ),
                 ),
                 Text(

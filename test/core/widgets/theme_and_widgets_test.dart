@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:clear_asset/core/theme/app_colors.dart';
@@ -341,5 +342,30 @@ void main() {
         expect(find.text('?'), findsOneWidget);
       },
     );
+
+    test('upgraded v1.2.0 brand SVGs exist on disk without <style> blocks', () {
+      const upgradedKeys = [
+        'jd_finance',
+        'jd_baitiao',
+        'ecny',
+        'wechat_lingqiantong',
+        'wechat_fenfu',
+        'yuebao',
+        'yulibao',
+        'huabei',
+        'jiebei',
+      ];
+      for (final key in upgradedKeys) {
+        final file = File('assets/icons/brands/$key.svg');
+        expect(file.existsSync(), isTrue, reason: 'Missing SVG for $key');
+        final content = file.readAsStringSync();
+        expect(content.contains('<svg'), isTrue, reason: 'Invalid SVG $key');
+        expect(
+          content.toLowerCase().contains('<style'),
+          isFalse,
+          reason: '$key contains unsupported <style> tag',
+        );
+      }
+    });
   });
 }

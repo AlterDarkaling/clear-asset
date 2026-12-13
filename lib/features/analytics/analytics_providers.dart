@@ -40,6 +40,29 @@ final selectedTrendRangeProvider =
   SelectedTrendRangeNotifier.new,
 );
 
+/// Selected period granularity in Summary tab (`按月` vs `按年`).
+enum SummaryPeriodMode {
+  monthly('按月'),
+  yearly('按年');
+
+  const SummaryPeriodMode(this.displayName);
+  final String displayName;
+}
+
+class SummaryPeriodModeNotifier extends Notifier<SummaryPeriodMode> {
+  @override
+  SummaryPeriodMode build() => SummaryPeriodMode.monthly;
+
+  void select(SummaryPeriodMode mode) {
+    state = mode;
+  }
+}
+
+final summaryPeriodModeProvider =
+    NotifierProvider<SummaryPeriodModeNotifier, SummaryPeriodMode>(
+  SummaryPeriodModeNotifier.new,
+);
+
 /// Selected year/month in [MonthlySummaryTab], defaulting to [todayKeyProvider]'s month.
 class SelectedMonthNotifier extends Notifier<({int year, int month})> {
   @override
@@ -77,12 +100,41 @@ class SelectedMonthNotifier extends Notifier<({int year, int month})> {
     return state.year > today.year ||
         (state.year == today.year && state.month >= today.month);
   }
+
+  void select(int year, int month) {
+    state = (year: year, month: month);
+  }
 }
 
 final selectedMonthProvider =
     NotifierProvider<SelectedMonthNotifier, ({int year, int month})>(
   SelectedMonthNotifier.new,
 );
+
+/// Selected year in yearly summary mode, defaulting to [todayKeyProvider]'s year.
+class SelectedYearNotifier extends Notifier<int> {
+  @override
+  int build() {
+    return DateKey.parse(ref.watch(todayKeyProvider)).year;
+  }
+
+  void goPrevious() {
+    state = state - 1;
+  }
+
+  void goNext(String todayKey) {
+    final todayYear = DateKey.parse(todayKey).year;
+    if (state >= todayYear) return;
+    state = state + 1;
+  }
+
+  void select(int year) {
+    state = year;
+  }
+}
+
+final selectedYearProvider =
+    NotifierProvider<SelectedYearNotifier, int>(SelectedYearNotifier.new);
 
 /// Selected `YYYY-MM` cycle key in [PaydayExpenseTab]. `null` tracks the
 /// current active pay cycle for [todayKeyProvider].
@@ -224,6 +276,27 @@ final monthlySummaryProvider = Provider<AsyncValue<MonthlySummary>>((ref) {
     (accounts, snapshots) => service.buildSummary(
       year: effectiveYear,
       month: effectiveMonth,
+      todayKey: todayKey,
+      accounts: accounts,
+      snapshots: snapshots,
+    ),
+  );
+});
+
+final yearlySummaryProvider = Provider<AsyncValue<YearlySummary>>((ref) {
+  final accountsAsync = ref.watch(allAccountsProvider);
+  final snapshotsAsync = ref.watch(allSnapshotsProvider);
+  final service = ref.watch(monthlySummaryServiceProvider);
+  final todayKey = ref.watch(todayKeyProvider);
+  final selectedYear = ref.watch(selectedYearProvider);
+  final todayYear = DateKey.parse(todayKey).year;
+  final effectiveYear = selectedYear > todayYear ? todayYear : selectedYear;
+
+  return _combine2(
+    accountsAsync,
+    snapshotsAsync,
+    (accounts, snapshots) => service.buildYearlySummary(
+      year: effectiveYear,
       todayKey: todayKey,
       accounts: accounts,
       snapshots: snapshots,

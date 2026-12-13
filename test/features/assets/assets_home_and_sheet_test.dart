@@ -976,5 +976,68 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      'Toggling includeInTotal off shows 不计入 badge on Home and excludes account from Net Worth and category subtotal',
+      (WidgetTester tester) async {
+        final cmbId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 100000,
+          initialDateKey: todayKey,
+        );
+        final hiddenId = await accountRepo.createAccount(
+          name: '外借备用金',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF007AFF,
+          initialBalanceCents: 500000,
+          initialDateKey: todayKey,
+        );
+        expect(cmbId, isNotEmpty);
+
+        await pumpShell(tester);
+        await tester.tap(find.text('外借备用金'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('include_in_total_switch')),
+          formScrollable,
+        );
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_save_button')),
+          formScrollable,
+        );
+
+        expect(find.byType(AccountFormScreen), findsNothing);
+        // Close BalanceEditSheet back to Home if still open
+        if (find.byType(BalanceEditSheet).evaluate().isNotEmpty) {
+          await tester.tapAt(const Offset(20, 20));
+          await tester.pumpAndSettle();
+        }
+
+        expect(find.text('外借备用金'), findsOneWidget);
+        expect(find.byKey(Key('excluded_badge_$hiddenId')), findsOneWidget);
+        expect(find.text('不计入'), findsOneWidget);
+        // Net worth & liquid subtotal only include 招商银行 (¥1,000.00), excluding ¥5,000.00
+        expect(find.text('¥1,000.00'), findsAtLeastNWidgets(2));
+        expect(find.text('¥6,000.00'), findsNothing);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
 }

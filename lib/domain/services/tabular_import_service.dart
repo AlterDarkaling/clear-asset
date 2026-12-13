@@ -20,14 +20,24 @@ enum ImportSourceFormat {
   bool get isModeB =>
       this == wechatBill || this == alipayBill || this == qianjiBill;
 
+  String get shortNote => switch (this) {
+        clearAssetDailyCsv => '净界表格',
+        genericSnapshotLong => '余额表',
+        genericSnapshotWide => '余额表',
+        bankStatementWithBalance => '银行对账单',
+        wechatBill => '微信账单',
+        alipayBill => '支付宝账单',
+        qianjiBill => '钱迹账单',
+      };
+
   String get displayName => switch (this) {
-        clearAssetDailyCsv => '净界每日资产导出表格',
-        genericSnapshotLong => '自定义余额长表 (日期/账户/余额)',
-        genericSnapshotWide => '自定义余额宽表 (按日多账户)',
-        bankStatementWithBalance => '银行卡对账单（含余额列）',
-        wechatBill => '微信支付账单（模式 B 倒推）',
-        alipayBill => '支付宝账单（模式 B 倒推）',
-        qianjiBill => '钱迹导出账单（模式 B 倒推）',
+        clearAssetDailyCsv => '净界每日资产表',
+        genericSnapshotLong => '自定义余额长表',
+        genericSnapshotWide => '自定义余额宽表',
+        bankStatementWithBalance => '银行卡对账单',
+        wechatBill => '微信支付账单',
+        alipayBill => '支付宝账单',
+        qianjiBill => '钱迹账单',
       };
 }
 
@@ -101,6 +111,8 @@ class ParsedImportAccount {
   /// Non-empty for Mode B bill files (one entry per calendar day).
   final List<ModeBDailyDelta> modeBDailyDeltas;
 
+  bool get isModeB => modeBDailyDeltas.isNotEmpty;
+
   int get mergedDayCount => homogeneousSnapshots.isNotEmpty
       ? homogeneousSnapshots.length
       : modeBDailyDeltas.length;
@@ -142,7 +154,7 @@ class ParsedImportFile {
   final int skippedNeutralCount;
   final List<ParsedImportAccount> accounts;
 
-  bool get isModeB => format.isModeB;
+  bool get isModeB => accounts.any((a) => a.isModeB);
 
   int get totalMergedDayCount =>
       accounts.fold(0, (sum, a) => sum + a.mergedDayCount);
@@ -175,6 +187,9 @@ class TabularImportService {
     r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?',
   );
   static final RegExp _compactDatePattern = RegExp(r'^(\d{4})(\d{2})(\d{2})$');
+  static final RegExp _qianjiPingzhangPattern = RegExp(
+    r'平账\s*[（(]\s*([+-]?[\d,]+(?:\.\d{1,2})?)\s*(?:~|～|->|→|至|-)\s*([+-]?[\d,]+(?:\.\d{1,2})?)\s*[）)]',
+  );
 
   /// Parses `.csv` (UTF-8 / BOM / GBK) or `.xlsx` bytes into a structured preview.
   ParsedImportFile parseFile({
@@ -862,7 +877,9 @@ class TabularImportService {
     final acc1Idx = _findHeaderIndex(headers, ['账户1'])!;
     final acc2Idx = _findHeaderIndex(headers, ['账户2']);
     final feeIdx = _findHeaderIndex(headers, ['手续费']);
+    final noteIdx = _findHeaderIndex(headers, ['备注', '说明', 'Note']);
 
+    final directSnapshots = <String, List<_TimedSnapshot>>{};
     final collector = _ModeBCollector();
     var rawRows = 0;
     var skippedNeutral = 0;
@@ -877,13 +894,37 @@ class TabularImportService {
       }
 
       final dateParts = _parseDateTimeParts(row[timeIdx]);
-      final amountCents = _tryParseYuanToCents(row[amountIdx])?.abs();
-      if (dateParts == null || amountCents == null || amountCents == 0) {
-        continue;
-      }
+      if (dateParts == null) continue;
 
       final txType = row[typeIdx].trim();
       final acc1 = row[acc1Idx].trim().isEmpty ? '默认账户' : row[acc1Idx].trim();
+      final noteText = noteIdx != null && noteIdx < row.length
+          ? row[noteIdx].trim()
+          : '';
+
+      final pingzhangMatch =
+          noteText.isEmpty ? null : _qianjiPingzhangPattern.firstMatch(noteText);
+      if (pingzhangMatch != null) {
+        final newBalanceCents = _tryParseYuanToCents(pingzhangMatch.group(2)!);
+        if (newBalanceCents != null && newBalanceCents >= 0) {
+          rawRows++;
+          directSnapshots.putIfAbsent(acc1, () => <_TimedSnapshot>[]).add(
+                _TimedSnapshot(
+                  dateKey: dateParts.dateKey,
+                  sortStamp: dateParts.sortStamp,
+                  rowIndex: r,
+                  balanceCents: newBalanceCents,
+                ),
+              );
+          continue;
+        }
+      }
+
+      final amountCents = _tryParseYuanToCents(row[amountIdx])?.abs();
+      if (amountCents == null || amountCents == 0) {
+        continue;
+      }
+
       final acc2 = acc2Idx != null && acc2Idx < row.length
           ? row[acc2Idx].trim()
           : '';
@@ -906,11 +947,51 @@ class TabularImportService {
       }
     }
 
-    return collector.toParsedFile(
+    final accounts = <ParsedImportAccount>[];
+    final seenAccounts = <String>{};
+
+    for (final entry in directSnapshots.entries) {
+      final collapsed = _collapseHomogeneousSameDay(entry.value);
+      if (collapsed.isEmpty) continue;
+      seenAccounts.add(entry.key);
+      final inferred = AccountIconRegistry.inferPresetForName(entry.key);
+      accounts.add(
+        ParsedImportAccount(
+          sourceName: entry.key,
+          suggestedCategory: inferred.defaultCategory,
+          suggestedIconKey: inferred.iconKey,
+          suggestedAccentColor: inferred.defaultAccentColor,
+          rawRowCount: entry.value.length,
+          homogeneousSnapshots: collapsed,
+          modeBDailyDeltas: const <ModeBDailyDelta>[],
+        ),
+      );
+    }
+
+    if (collector.hasData) {
+      final flowFile = collector.toParsedFile(
+        format: ImportSourceFormat.qianjiBill,
+        encoding: encoding,
+        rawRecordCount: rawRows,
+        skippedNeutralCount: skippedNeutral,
+      );
+      for (final account in flowFile.accounts) {
+        if (!seenAccounts.contains(account.sourceName)) {
+          accounts.add(account);
+        }
+      }
+    }
+
+    if (accounts.isEmpty) {
+      throw const TabularImportException('钱迹账单中未识别到有效余额或流水记录');
+    }
+
+    return ParsedImportFile(
       format: ImportSourceFormat.qianjiBill,
       encoding: encoding,
       rawRecordCount: rawRows,
       skippedNeutralCount: skippedNeutral,
+      accounts: accounts,
     );
   }
 
@@ -1198,6 +1279,8 @@ final class _ModeBCollector {
   final Map<String, Map<String, int>> _deltas = <String, Map<String, int>>{};
   final Map<String, Map<String, int>> _counts = <String, Map<String, int>>{};
   final Map<String, int> _rawCounts = <String, int>{};
+
+  bool get hasData => _deltas.isNotEmpty;
 
   void addDelta(String accountName, String dateKey, int deltaCents) {
     final dayMap = _deltas.putIfAbsent(accountName, () => <String, int>{});

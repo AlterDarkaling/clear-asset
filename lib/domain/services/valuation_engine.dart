@@ -88,6 +88,7 @@ final class SnapshotIndex {
     var totalLiabilityCents = 0;
 
     for (final item in parsedAccounts) {
+      if (!item.row.includeInTotal) continue;
       final balance = effectiveBalanceOn(item.row.id, dateKey);
       switch (item.category) {
         case AssetCategory.liquid:
@@ -289,6 +290,7 @@ final class ValuationEngine {
           monthKey: monthKey,
           liquidCents: valuation.totalLiquidCents,
           investmentCents: valuation.totalInvestmentCents,
+          liabilityCents: valuation.totalLiabilityCents,
         ),
       );
     }
@@ -296,11 +298,13 @@ final class ValuationEngine {
     return points;
   }
 
-  /// Ranks accounts descending by balance on [dateKey].
+  /// Ranks accounts descending by balance on [dateKey], excluding accounts
+  /// marked `includeInTotal == false`.
   ///
-  /// When [scope] is [TrendMetric.totalLiability], ranks liability accounts
-  /// with `balanceCents > 0`. Otherwise ranks asset (`liquid` + `investment`)
-  /// accounts, excluding archived accounts whose balance is `0`.
+  /// - [TrendMetric.netWorth]: includes all included asset accounts plus
+  ///   non-zero liability accounts (`balanceCents > 0`).
+  /// - [TrendMetric.totalAsset]: includes only `liquid` and `investment`.
+  /// - [TrendMetric.totalLiability]: includes only `liability` (`balanceCents > 0`).
   List<AccountBalanceRankItem> buildAccountRanking({
     required String dateKey,
     required TrendMetric scope,
@@ -309,20 +313,22 @@ final class ValuationEngine {
   }) {
     DateKey.parse(dateKey);
     final index = SnapshotIndex.fromSnapshots(snapshots);
-    final isLiabilityScope = scope == TrendMetric.totalLiability;
 
     final candidates = <_RankCandidate>[];
     var totalCents = 0;
 
     for (final account in accounts) {
+      if (!account.includeInTotal) continue;
       final category = AssetCategory.fromStorage(account.category);
-      final matchesScope = isLiabilityScope
-          ? category == AssetCategory.liability
-          : category != AssetCategory.liability;
+      final matchesScope = switch (scope) {
+        TrendMetric.netWorth => true,
+        TrendMetric.totalAsset => category != AssetCategory.liability,
+        TrendMetric.totalLiability => category == AssetCategory.liability,
+      };
       if (!matchesScope) continue;
 
       final balance = index.effectiveBalanceOn(account.id, dateKey);
-      if (isLiabilityScope) {
+      if (category == AssetCategory.liability) {
         if (balance <= 0) continue;
       } else {
         if (account.isArchived && balance == 0) continue;

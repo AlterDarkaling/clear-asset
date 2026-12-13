@@ -183,6 +183,7 @@ class BackupRepository {
                 'iconKey': a.iconKey,
                 'accentColor': a.accentColor,
                 'sortOrder': a.sortOrder,
+                'includeInTotal': a.includeInTotal,
                 'isArchived': a.isArchived,
                 'archivedAt': a.archivedAt,
                 'createdAt': a.createdAt,
@@ -379,6 +380,11 @@ class BackupRepository {
         for (final s in existingSnapshots)
           (s.accountId, s.recordDate): s.balanceCents,
       };
+      final timelineByAccount = <String, Map<String, int>>{};
+      for (final s in existingSnapshots) {
+        timelineByAccount.putIfAbsent(s.accountId, () => <String, int>{})[
+            s.recordDate] = s.balanceCents;
+      }
 
       var createdAccounts = 0;
       var writtenSnapshots = 0;
@@ -403,12 +409,18 @@ class BackupRepository {
                   iconKey: plan.iconKey,
                   accentColor: plan.accentColor,
                   sortOrder: Value(nextSortOrder++),
+                  includeInTotal: const Value(true),
                   createdAt: timestamp,
                 ),
               );
           existingAccountIds.add(targetAccountId);
           createdAccounts++;
         }
+
+        final accountTimeline = timelineByAccount.putIfAbsent(
+          targetAccountId,
+          () => <String, int>{},
+        );
 
         final deduped = <String, int>{
           for (final s in plan.snapshots)
@@ -420,12 +432,28 @@ class BackupRepository {
           DateKey.parse(dateKey);
           final nextCents = deduped[dateKey]!;
           final pair = (targetAccountId, dateKey);
-          final previousCents = existingBalanceByPair[pair];
+          final existingSameDay = existingBalanceByPair[pair];
 
-          if (previousCents != null &&
+          if (existingSameDay != null &&
               conflictPolicy == ImportConflictPolicy.fillEmptyDatesOnly) {
             skippedConflicts++;
             continue;
+          }
+
+          final int previousCents;
+          if (existingSameDay != null) {
+            previousCents = existingSameDay;
+          } else {
+            var latestPriorDate = '';
+            var latestPriorBalance = 0;
+            for (final entry in accountTimeline.entries) {
+              if (entry.key.compareTo(dateKey) < 0 &&
+                  entry.key.compareTo(latestPriorDate) > 0) {
+                latestPriorDate = entry.key;
+                latestPriorBalance = entry.value;
+              }
+            }
+            previousCents = latestPriorBalance;
           }
 
           await _db.into(_db.balanceSnapshots).insertOnConflictUpdate(
@@ -442,7 +470,7 @@ class BackupRepository {
                   id: _uuid.v4(),
                   accountId: targetAccountId,
                   recordDate: dateKey,
-                  previousCents: previousCents ?? 0,
+                  previousCents: previousCents,
                   newCents: nextCents,
                   editedAt: timestamp,
                   note: Value('导入 · $cleanedLabel'),
@@ -450,6 +478,7 @@ class BackupRepository {
               );
 
           existingBalanceByPair[pair] = nextCents;
+          accountTimeline[dateKey] = nextCents;
           writtenSnapshots++;
         }
       }
@@ -575,6 +604,10 @@ class BackupRepository {
       final iconKey = _requireNonEmptyString(item, 'iconKey', ctx);
       final accentColor = _requireInt(item, 'accentColor', ctx);
       final sortOrder = _requireInt(item, 'sortOrder', ctx);
+      final includeInTotal =
+          !item.containsKey('includeInTotal') || item['includeInTotal'] == null
+              ? true
+              : _requireBool(item, 'includeInTotal', ctx);
       final isArchived = _requireBool(item, 'isArchived', ctx);
       final archivedAt = _optionalDateOrTimestamp(item, 'archivedAt', ctx);
       final createdAt = _requireTimestamp(item, 'createdAt', ctx);
@@ -587,6 +620,7 @@ class BackupRepository {
           iconKey: iconKey,
           accentColor: accentColor,
           sortOrder: sortOrder,
+          includeInTotal: includeInTotal,
           isArchived: isArchived,
           archivedAt: archivedAt,
           createdAt: createdAt,

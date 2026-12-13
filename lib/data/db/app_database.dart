@@ -11,6 +11,7 @@ class Accounts extends Table {
   TextColumn get iconKey => text()();
   IntColumn get accentColor => integer()();
   IntColumn get sortOrder => integer().withDefault(const Constant(0))();
+  BoolColumn get includeInTotal => boolean().withDefault(const Constant(true))();
   BoolColumn get isArchived => boolean().withDefault(const Constant(false))();
   TextColumn get archivedAt => text().nullable()();
   TextColumn get createdAt => text()();
@@ -97,12 +98,17 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.defaults() : super(driftDatabase(name: 'clear_asset'));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (Migrator m) async {
           await m.createAll();
+        },
+        onUpgrade: (Migrator m, int from, int to) async {
+          if (from < 2) {
+            await m.addColumn(accounts, accounts.includeInTotal);
+          }
         },
         beforeOpen: (OpeningDetails details) async {
           await customStatement('PRAGMA foreign_keys = ON');

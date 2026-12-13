@@ -320,7 +320,8 @@ class _CategorySection extends StatelessWidget {
   Widget build(BuildContext context) {
     final subtotalCents = items.fold<int>(
       0,
-      (sum, item) => sum + item.balanceCents,
+      (sum, item) =>
+          item.account.includeInTotal ? sum + item.balanceCents : sum,
     );
     final categoryColor = semantic.forCategory(category);
 
@@ -426,12 +427,40 @@ class _AccountListRow extends StatelessWidget {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  item.account.name,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w500,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        item.account.name,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (!item.account.includeInTotal) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        key: Key('excluded_badge_${item.account.id}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.onSurfaceVariant
+                              .withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '不计入',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               const SizedBox(width: 12),

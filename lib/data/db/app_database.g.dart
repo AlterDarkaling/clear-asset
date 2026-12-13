@@ -72,6 +72,21 @@ class $AccountsTable extends Accounts
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _includeInTotalMeta = const VerificationMeta(
+    'includeInTotal',
+  );
+  @override
+  late final GeneratedColumn<bool> includeInTotal = GeneratedColumn<bool>(
+    'include_in_total',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("include_in_total" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
   static const VerificationMeta _isArchivedMeta = const VerificationMeta(
     'isArchived',
   );
@@ -117,6 +132,7 @@ class $AccountsTable extends Accounts
     iconKey,
     accentColor,
     sortOrder,
+    includeInTotal,
     isArchived,
     archivedAt,
     createdAt,
@@ -179,6 +195,15 @@ class $AccountsTable extends Accounts
         sortOrder.isAcceptableOrUnknown(data['sort_order']!, _sortOrderMeta),
       );
     }
+    if (data.containsKey('include_in_total')) {
+      context.handle(
+        _includeInTotalMeta,
+        includeInTotal.isAcceptableOrUnknown(
+          data['include_in_total']!,
+          _includeInTotalMeta,
+        ),
+      );
+    }
     if (data.containsKey('is_archived')) {
       context.handle(
         _isArchivedMeta,
@@ -232,6 +257,10 @@ class $AccountsTable extends Accounts
         DriftSqlType.int,
         data['${effectivePrefix}sort_order'],
       )!,
+      includeInTotal: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}include_in_total'],
+      )!,
       isArchived: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}is_archived'],
@@ -260,6 +289,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
   final String iconKey;
   final int accentColor;
   final int sortOrder;
+  final bool includeInTotal;
   final bool isArchived;
   final String? archivedAt;
   final String createdAt;
@@ -270,6 +300,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
     required this.iconKey,
     required this.accentColor,
     required this.sortOrder,
+    required this.includeInTotal,
     required this.isArchived,
     this.archivedAt,
     required this.createdAt,
@@ -283,6 +314,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
     map['icon_key'] = Variable<String>(iconKey);
     map['accent_color'] = Variable<int>(accentColor);
     map['sort_order'] = Variable<int>(sortOrder);
+    map['include_in_total'] = Variable<bool>(includeInTotal);
     map['is_archived'] = Variable<bool>(isArchived);
     if (!nullToAbsent || archivedAt != null) {
       map['archived_at'] = Variable<String>(archivedAt);
@@ -299,6 +331,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
       iconKey: Value(iconKey),
       accentColor: Value(accentColor),
       sortOrder: Value(sortOrder),
+      includeInTotal: Value(includeInTotal),
       isArchived: Value(isArchived),
       archivedAt: archivedAt == null && nullToAbsent
           ? const Value.absent()
@@ -319,6 +352,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
       iconKey: serializer.fromJson<String>(json['iconKey']),
       accentColor: serializer.fromJson<int>(json['accentColor']),
       sortOrder: serializer.fromJson<int>(json['sortOrder']),
+      includeInTotal: serializer.fromJson<bool>(json['includeInTotal']),
       isArchived: serializer.fromJson<bool>(json['isArchived']),
       archivedAt: serializer.fromJson<String?>(json['archivedAt']),
       createdAt: serializer.fromJson<String>(json['createdAt']),
@@ -334,6 +368,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
       'iconKey': serializer.toJson<String>(iconKey),
       'accentColor': serializer.toJson<int>(accentColor),
       'sortOrder': serializer.toJson<int>(sortOrder),
+      'includeInTotal': serializer.toJson<bool>(includeInTotal),
       'isArchived': serializer.toJson<bool>(isArchived),
       'archivedAt': serializer.toJson<String?>(archivedAt),
       'createdAt': serializer.toJson<String>(createdAt),
@@ -347,6 +382,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
     String? iconKey,
     int? accentColor,
     int? sortOrder,
+    bool? includeInTotal,
     bool? isArchived,
     Value<String?> archivedAt = const Value.absent(),
     String? createdAt,
@@ -357,6 +393,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
     iconKey: iconKey ?? this.iconKey,
     accentColor: accentColor ?? this.accentColor,
     sortOrder: sortOrder ?? this.sortOrder,
+    includeInTotal: includeInTotal ?? this.includeInTotal,
     isArchived: isArchived ?? this.isArchived,
     archivedAt: archivedAt.present ? archivedAt.value : this.archivedAt,
     createdAt: createdAt ?? this.createdAt,
@@ -371,6 +408,9 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
           ? data.accentColor.value
           : this.accentColor,
       sortOrder: data.sortOrder.present ? data.sortOrder.value : this.sortOrder,
+      includeInTotal: data.includeInTotal.present
+          ? data.includeInTotal.value
+          : this.includeInTotal,
       isArchived: data.isArchived.present
           ? data.isArchived.value
           : this.isArchived,
@@ -390,6 +430,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
           ..write('iconKey: $iconKey, ')
           ..write('accentColor: $accentColor, ')
           ..write('sortOrder: $sortOrder, ')
+          ..write('includeInTotal: $includeInTotal, ')
           ..write('isArchived: $isArchived, ')
           ..write('archivedAt: $archivedAt, ')
           ..write('createdAt: $createdAt')
@@ -405,6 +446,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
     iconKey,
     accentColor,
     sortOrder,
+    includeInTotal,
     isArchived,
     archivedAt,
     createdAt,
@@ -419,6 +461,7 @@ class AccountRow extends DataClass implements Insertable<AccountRow> {
           other.iconKey == this.iconKey &&
           other.accentColor == this.accentColor &&
           other.sortOrder == this.sortOrder &&
+          other.includeInTotal == this.includeInTotal &&
           other.isArchived == this.isArchived &&
           other.archivedAt == this.archivedAt &&
           other.createdAt == this.createdAt);
@@ -431,6 +474,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
   final Value<String> iconKey;
   final Value<int> accentColor;
   final Value<int> sortOrder;
+  final Value<bool> includeInTotal;
   final Value<bool> isArchived;
   final Value<String?> archivedAt;
   final Value<String> createdAt;
@@ -442,6 +486,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
     this.iconKey = const Value.absent(),
     this.accentColor = const Value.absent(),
     this.sortOrder = const Value.absent(),
+    this.includeInTotal = const Value.absent(),
     this.isArchived = const Value.absent(),
     this.archivedAt = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -454,6 +499,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
     required String iconKey,
     required int accentColor,
     this.sortOrder = const Value.absent(),
+    this.includeInTotal = const Value.absent(),
     this.isArchived = const Value.absent(),
     this.archivedAt = const Value.absent(),
     required String createdAt,
@@ -471,6 +517,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
     Expression<String>? iconKey,
     Expression<int>? accentColor,
     Expression<int>? sortOrder,
+    Expression<bool>? includeInTotal,
     Expression<bool>? isArchived,
     Expression<String>? archivedAt,
     Expression<String>? createdAt,
@@ -483,6 +530,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
       if (iconKey != null) 'icon_key': iconKey,
       if (accentColor != null) 'accent_color': accentColor,
       if (sortOrder != null) 'sort_order': sortOrder,
+      if (includeInTotal != null) 'include_in_total': includeInTotal,
       if (isArchived != null) 'is_archived': isArchived,
       if (archivedAt != null) 'archived_at': archivedAt,
       if (createdAt != null) 'created_at': createdAt,
@@ -497,6 +545,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
     Value<String>? iconKey,
     Value<int>? accentColor,
     Value<int>? sortOrder,
+    Value<bool>? includeInTotal,
     Value<bool>? isArchived,
     Value<String?>? archivedAt,
     Value<String>? createdAt,
@@ -509,6 +558,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
       iconKey: iconKey ?? this.iconKey,
       accentColor: accentColor ?? this.accentColor,
       sortOrder: sortOrder ?? this.sortOrder,
+      includeInTotal: includeInTotal ?? this.includeInTotal,
       isArchived: isArchived ?? this.isArchived,
       archivedAt: archivedAt ?? this.archivedAt,
       createdAt: createdAt ?? this.createdAt,
@@ -537,6 +587,9 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
     if (sortOrder.present) {
       map['sort_order'] = Variable<int>(sortOrder.value);
     }
+    if (includeInTotal.present) {
+      map['include_in_total'] = Variable<bool>(includeInTotal.value);
+    }
     if (isArchived.present) {
       map['is_archived'] = Variable<bool>(isArchived.value);
     }
@@ -561,6 +614,7 @@ class AccountsCompanion extends UpdateCompanion<AccountRow> {
           ..write('iconKey: $iconKey, ')
           ..write('accentColor: $accentColor, ')
           ..write('sortOrder: $sortOrder, ')
+          ..write('includeInTotal: $includeInTotal, ')
           ..write('isArchived: $isArchived, ')
           ..write('archivedAt: $archivedAt, ')
           ..write('createdAt: $createdAt, ')
@@ -2385,6 +2439,7 @@ typedef $$AccountsTableCreateCompanionBuilder = AccountsCompanion Function({
   required String iconKey,
   required int accentColor,
   Value<int> sortOrder,
+  Value<bool> includeInTotal,
   Value<bool> isArchived,
   Value<String?> archivedAt,
   required String createdAt,
@@ -2397,6 +2452,7 @@ typedef $$AccountsTableUpdateCompanionBuilder = AccountsCompanion Function({
   Value<String> iconKey,
   Value<int> accentColor,
   Value<int> sortOrder,
+  Value<bool> includeInTotal,
   Value<bool> isArchived,
   Value<String?> archivedAt,
   Value<String> createdAt,
@@ -2484,6 +2540,11 @@ class $$AccountsTableFilterComposer
 
   ColumnFilters<int> get sortOrder => $composableBuilder(
     column: $table.sortOrder,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get includeInTotal => $composableBuilder(
+    column: $table.includeInTotal,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2592,6 +2653,11 @@ class $$AccountsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get includeInTotal => $composableBuilder(
+    column: $table.includeInTotal,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get isArchived => $composableBuilder(
     column: $table.isArchived,
     builder: (column) => ColumnOrderings(column),
@@ -2636,6 +2702,11 @@ class $$AccountsTableAnnotationComposer
 
   GeneratedColumn<int> get sortOrder =>
       $composableBuilder(column: $table.sortOrder, builder: (column) => column);
+
+  GeneratedColumn<bool> get includeInTotal => $composableBuilder(
+    column: $table.includeInTotal,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<bool> get isArchived => $composableBuilder(
     column: $table.isArchived,
@@ -2738,6 +2809,7 @@ class $$AccountsTableTableManager
                 Value<String> iconKey = const Value.absent(),
                 Value<int> accentColor = const Value.absent(),
                 Value<int> sortOrder = const Value.absent(),
+                Value<bool> includeInTotal = const Value.absent(),
                 Value<bool> isArchived = const Value.absent(),
                 Value<String?> archivedAt = const Value.absent(),
                 Value<String> createdAt = const Value.absent(),
@@ -2749,6 +2821,7 @@ class $$AccountsTableTableManager
                 iconKey: iconKey,
                 accentColor: accentColor,
                 sortOrder: sortOrder,
+                includeInTotal: includeInTotal,
                 isArchived: isArchived,
                 archivedAt: archivedAt,
                 createdAt: createdAt,
@@ -2762,6 +2835,7 @@ class $$AccountsTableTableManager
                 required String iconKey,
                 required int accentColor,
                 Value<int> sortOrder = const Value.absent(),
+                Value<bool> includeInTotal = const Value.absent(),
                 Value<bool> isArchived = const Value.absent(),
                 Value<String?> archivedAt = const Value.absent(),
                 required String createdAt,
@@ -2773,6 +2847,7 @@ class $$AccountsTableTableManager
                 iconKey: iconKey,
                 accentColor: accentColor,
                 sortOrder: sortOrder,
+                includeInTotal: includeInTotal,
                 isArchived: isArchived,
                 archivedAt: archivedAt,
                 createdAt: createdAt,

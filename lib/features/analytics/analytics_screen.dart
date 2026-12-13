@@ -72,7 +72,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                       ),
                       1: Padding(
                         padding: EdgeInsets.symmetric(vertical: 7),
-                        child: Text('月度总结'),
+                        child: Text('总结'),
                       ),
                       2: Padding(
                         padding: EdgeInsets.symmetric(vertical: 7),

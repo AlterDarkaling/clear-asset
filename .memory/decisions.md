@@ -14,3 +14,9 @@
    - Native pure-Dart `.csv` (UTF-8 / BOM / GBK via `charset`) and `.xlsx` (`archive` + `xml`) parsing. Homogeneous balance tables collapse to the last entry per calendar day; WeChat / Alipay / Qianji bills support Mode B (calendar-day net delta + anchor back-calculation) ONLY, explicitly skipping payday-cycle calibration imports.
 7. **Fixed Android Release Keystore via GitHub Secrets (v1.1)**:
    - Single fixed PKCS12 keystore (`clearasset`) materialized in CI via Secrets with fork-PR debug fallback so release builds upgrade in place without breaking contributor PRs.
+8. **Schema v2 `includeInTotal` Unified Exclusion (v1.2)**:
+   - Added `include_in_total` (`bool`, default `true`) to `Accounts` (`schemaVersion = 2` with `onUpgrade`). Accounts marked excluded still render on Home with a compact `不计入` pill, while `ValuationEngine`, `MonthlySummaryService`, and `PaydayExpenseService` uniformly exclude them.
+9. **Qianji `平账` Extraction & Continuous Import Timeline (v1.2)**:
+   - `TabularImportService._parseQianjiBill` extracts exact post-reconciliation balances from `平账(old ~ new)` remarks into `homogeneousSnapshots` while keeping Mode B back-calculation for regular flow accounts. `BackupRepository.importAccountSnapshots` tracks chronological `previousCents` across existing and imported snapshots with clean source notes (no verbose parenthetical suffixes).
+10. **Liability-Aware Analytics, Yearly Summary & Compact Range Bar (v1.2)**:
+    - Default `netWorth` analytics surface active liabilities inside structure pie, companion monthly liability rod, and signed account ranking; `TrendRange` uses a single-row 5-segment capsule bar (`7天 | 30天 | 按月 | 按年 | 全部`); tab 1 expands to `总结` supporting `按月` / `按年` (`YearlySummary`) with quick year/month picker.

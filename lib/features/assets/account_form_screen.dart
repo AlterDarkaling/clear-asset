@@ -39,6 +39,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   late AssetCategory _selectedCategory;
   late String _selectedIconKey;
   late int _selectedAccentColor;
+  late bool _includeInTotal;
   String? _lastAutoFilledName;
   bool _userChangedCategory = false;
   String? _nameError;
@@ -57,11 +58,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
       _selectedCategory = AssetCategory.fromStorage(existing.category);
       _selectedIconKey = existing.iconKey;
       _selectedAccentColor = existing.accentColor;
+      _includeInTotal = existing.includeInTotal;
     } else if (template != null) {
       _nameController = TextEditingController(text: template.suggestedName);
       _selectedCategory = template.category;
       _selectedIconKey = template.preset.iconKey;
       _selectedAccentColor = template.preset.defaultAccentColor;
+      _includeInTotal = true;
       _lastAutoFilledName = template.suggestedName;
     } else {
       final fallbackPreset =
@@ -71,6 +74,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
       _selectedCategory = AssetCategory.liquid;
       _selectedIconKey = fallbackPreset.iconKey;
       _selectedAccentColor = fallbackPreset.defaultAccentColor;
+      _includeInTotal = true;
     }
     _initialBalanceController = TextEditingController();
   }
@@ -167,6 +171,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
           category: _selectedCategory,
           iconKey: _selectedIconKey,
           accentColor: _selectedAccentColor,
+          includeInTotal: _includeInTotal,
           initialBalanceCents: initialCents,
           initialDateKey: initialCents > 0 ? todayKey : null,
           now: effectiveNowForDateKey(todayKey),
@@ -181,6 +186,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
           category: _selectedCategory,
           iconKey: _selectedIconKey,
           accentColor: _selectedAccentColor,
+          includeInTotal: _includeInTotal,
         );
         if (mounted) {
           Navigator.of(context).pop(AccountFormResult.updated);
@@ -375,7 +381,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '点击切换平台或银行图标（未手动改名时自动填充）',
+                            '点击更换平台或银行图标',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],
@@ -467,6 +473,22 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
               },
             ),
           ],
+          const SizedBox(height: 16),
+          Material(
+            color: semantic.cardBackground,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: semantic.cardBorder, width: 1),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SwitchListTile.adaptive(
+              key: const Key('include_in_total_switch'),
+              title: const Text('计入总资产'),
+              subtitle: const Text('关闭后仅在首页列表展示，不参与总额与图表统计'),
+              value: _includeInTotal,
+              onChanged: (value) => setState(() => _includeInTotal = value),
+            ),
+          ),
           const SizedBox(height: 24),
           FilledButton(
             key: const Key('account_save_button'),

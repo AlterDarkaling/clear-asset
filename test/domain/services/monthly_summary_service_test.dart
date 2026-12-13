@@ -8,6 +8,7 @@ AccountRow _account({
   required String name,
   required AssetCategory category,
   int sortOrder = 0,
+  bool includeInTotal = true,
 }) {
   return AccountRow(
     id: id,
@@ -16,6 +17,7 @@ AccountRow _account({
     iconKey: id,
     accentColor: 0xFF007AFF,
     sortOrder: sortOrder,
+    includeInTotal: includeInTotal,
     isArchived: false,
     createdAt: '2025-01-01T00:00:00.000000Z',
   );
@@ -297,6 +299,62 @@ void main() {
           ),
           throwsArgumentError,
         );
+      },
+    );
+
+    test(
+      'buildYearlySummary aggregates 12 monthly bars, excludes includeInTotal=false, and computes yearly peak/trough and account deltas',
+      () {
+        final accounts = [
+          _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
+          _account(
+            id: 'ignored',
+            name: '暂不计入卡',
+            category: AssetCategory.liquid,
+            includeInTotal: false,
+          ),
+          _account(id: 'cc', name: '信用卡', category: AssetCategory.liability),
+        ];
+        final snapshots = [
+          // 2025-12-31 baseline: cmb 100,000 - cc 20,000 = 80,000
+          _snapshot(accountId: 'cmb', date: '2025-12-20', cents: 100000),
+          _snapshot(accountId: 'cc', date: '2025-12-20', cents: 20000),
+          _snapshot(accountId: 'ignored', date: '2025-12-20', cents: 999999),
+          // 2026-03 trough: cmb drops to 60,000 -> NW = 40,000
+          _snapshot(accountId: 'cmb', date: '2026-03-10', cents: 60000),
+          // 2026-08 peak: cmb rises to 200,000 -> NW = 180,000
+          _snapshot(accountId: 'cmb', date: '2026-08-15', cents: 200000),
+          // 2026-12 end: cmb 150,000, cc 10,000 -> NW = 140,000
+          _snapshot(accountId: 'cmb', date: '2026-12-10', cents: 150000),
+          _snapshot(accountId: 'cc', date: '2026-12-10', cents: 10000),
+          _snapshot(accountId: 'ignored', date: '2026-12-10', cents: 1234567),
+        ];
+
+        final yearly = service.buildYearlySummary(
+          year: 2026,
+          todayKey: '2026-12-12',
+          accounts: accounts,
+          snapshots: snapshots,
+        );
+
+        expect(yearly.year, 2026);
+        expect(yearly.startRefDate, '2025-12-31');
+        expect(yearly.endRefDate, '2026-12-12');
+        expect(yearly.endNetWorthCents, 140000);
+        expect(yearly.netChangeCents, 60000);
+        expect(yearly.peakNetWorthCents, 180000);
+        expect(yearly.peakDateKey, '2026-08-15');
+        expect(yearly.troughNetWorthCents, 40000);
+        expect(yearly.troughDateKey, '2026-03-10');
+        expect(yearly.monthlyPoints, hasLength(12));
+        expect(yearly.monthlyPoints.first.month, 1);
+        expect(yearly.monthlyPoints.last.month, 12);
+        expect(
+          yearly.accountDeltas.map((d) => d.accountId).toList(),
+          ['cmb', 'cc'],
+        );
+        expect(yearly.accountDeltas.first.deltaCents, 50000);
+        expect(yearly.accountDeltas.last.deltaCents, -10000);
       },
     );
   });

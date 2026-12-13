@@ -304,7 +304,7 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.text('月度总结'));
+      await tester.tap(find.text('总结'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('monthly_summary_hero_card')), findsOneWidget);
       expect(find.text('¥15,500.00'), findsWidgets);

@@ -9,7 +9,8 @@ import 'package:clear_asset/data/repositories/settings_repository.dart';
 import 'package:clear_asset/data/repositories/snapshot_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
-import 'package:drift/drift.dart' show OrderingTerm;
+import 'package:clear_asset/domain/services/tabular_import_service.dart';
+import 'package:drift/drift.dart' show OrderingTerm, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,6 +24,7 @@ void main() {
   late BackupRepository backupRepo;
 
   setUp(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     db = AppDatabase(NativeDatabase.memory());
     accountRepo = AccountRepository(db);
     snapshotRepo = SnapshotRepository(db);
@@ -566,6 +568,134 @@ void main() {
 
         final csv = await backupRepo.exportDailyCsv(todayKey: '2026-12-12');
         expect(csv, '\uFEFF日期,总资产,流动资金,投资理财,总负债,净资产,现金');
+      },
+    );
+  });
+
+  group('BackupRepository v1.2.0 includeInTotal, migration & import continuity', () {
+    test(
+      'exportJson/restoreFromJson round-trips includeInTotal and defaults missing v1 field to true',
+      () async {
+        await accountRepo.createAccount(
+          name: '计入卡',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          includeInTotal: true,
+        );
+        await accountRepo.createAccount(
+          name: '不计入卡',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF007AFF,
+          includeInTotal: false,
+        );
+
+        final exported = await backupRepo.exportJson();
+        final decoded = jsonDecode(exported) as Map<String, dynamic>;
+        final accountsList = (decoded['accounts'] as List).cast<Map<String, dynamic>>();
+        expect(accountsList.first['includeInTotal'], isTrue);
+        expect(accountsList.last['includeInTotal'], isFalse);
+
+        // Round-trip preserves includeInTotal=false
+        await backupRepo.restoreFromJson(exported);
+        final restored = await accountRepo.getAllAccounts();
+        expect(restored.firstWhere((a) => a.name == '不计入卡').includeInTotal, isFalse);
+
+        // Legacy v1 JSON lacking includeInTotal defaults to true
+        for (final a in accountsList) {
+          a.remove('includeInTotal');
+        }
+        await backupRepo.restoreFromJson(jsonEncode(decoded));
+        final migrated = await accountRepo.getAllAccounts();
+        expect(migrated.every((a) => a.includeInTotal), isTrue);
+      },
+    );
+
+    test(
+      'SQLite v1 database without include_in_total upgrades cleanly to v2 with default true',
+      () async {
+        final v1Db = AppDatabase(
+          NativeDatabase.memory(
+            setup: (rawDb) {
+              rawDb.execute('''
+                CREATE TABLE accounts (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  category TEXT NOT NULL,
+                  icon_key TEXT NOT NULL,
+                  accent_color INTEGER NOT NULL,
+                  sort_order INTEGER NOT NULL,
+                  is_archived INTEGER NOT NULL DEFAULT 0,
+                  archived_at TEXT,
+                  created_at TEXT NOT NULL
+                )
+              ''');
+              rawDb.execute('''
+                INSERT INTO accounts (
+                  id, name, category, icon_key, accent_color, sort_order, is_archived, created_at
+                ) VALUES (
+                  'legacy_acc', '历史招商卡', 'liquid', 'cmb', 1, 0, 0, '2026-01-01T00:00:00Z'
+                )
+              ''');
+              rawDb.execute('PRAGMA user_version = 1');
+            },
+          ),
+        );
+        try {
+          final rows = await AccountRepository(v1Db).getAllAccounts();
+          expect(rows, hasLength(1));
+          expect(rows.single.name, '历史招商卡');
+          expect(rows.single.includeInTotal, isTrue);
+        } finally {
+          await v1Db.close();
+        }
+      },
+    );
+
+    test(
+      'importAccountSnapshots writes chronological previousCents and clean note without parentheses',
+      () async {
+        final accId = await accountRepo.createAccount(
+          name: '微信零钱通',
+          category: AssetCategory.liquid,
+          iconKey: 'wechat_lingqiantong',
+          accentColor: 0xFFD97706,
+          initialBalanceCents: 100000,
+          initialDateKey: '2026-12-01',
+          now: DateTime(2026, 12, 1, 9, 0),
+        );
+
+        await backupRepo.importAccountSnapshots(
+          plans: [
+            AccountImportPlan(
+              existingAccountId: accId,
+              newAccountName: '微信零钱通',
+              category: AssetCategory.liquid,
+              iconKey: 'wechat_lingqiantong',
+              accentColor: 0xFFD97706,
+              snapshots: const [
+                ImportedDaySnapshot(dateKey: '2026-12-05', balanceCents: 150000),
+                ImportedDaySnapshot(dateKey: '2026-12-08', balanceCents: 120000),
+              ],
+            ),
+          ],
+          conflictPolicy: ImportConflictPolicy.overwriteExistingDates,
+          sourceLabel: '钱迹账单',
+          now: DateTime(2026, 12, 10, 12, 0),
+        );
+
+        final logs = await (db.select(db.balanceEditLogs)
+              ..where((l) => l.accountId.equals(accId))
+              ..orderBy([(l) => OrderingTerm.asc(l.recordDate)]))
+            .get();
+        expect(logs, hasLength(3));
+        expect(logs[1].previousCents, 100000);
+        expect(logs[1].newCents, 150000);
+        expect(logs[1].note, '导入 · 钱迹账单');
+        expect(logs[2].previousCents, 150000);
+        expect(logs[2].newCents, 120000);
+        expect(logs[2].note, '导入 · 钱迹账单');
       },
     );
   });

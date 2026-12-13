@@ -46,6 +46,7 @@ class AccountRepository {
     required AssetCategory category,
     required String iconKey,
     required int accentColor,
+    bool includeInTotal = true,
     int initialBalanceCents = 0,
     String? initialDateKey,
     DateTime? now,
@@ -89,6 +90,7 @@ class AccountRepository {
               iconKey: iconKey,
               accentColor: accentColor,
               sortOrder: Value(nextSortOrder),
+              includeInTotal: Value(includeInTotal),
               isArchived: const Value(false),
               archivedAt: const Value(null),
               createdAt: timestamp,
@@ -128,6 +130,7 @@ class AccountRepository {
     required AssetCategory category,
     required String iconKey,
     required int accentColor,
+    bool? includeInTotal,
   }) async {
     final trimmedName = name.trim();
     if (trimmedName.isEmpty) {
@@ -140,6 +143,8 @@ class AccountRepository {
         category: Value(category.storageValue),
         iconKey: Value(iconKey),
         accentColor: Value(accentColor),
+        includeInTotal:
+            includeInTotal == null ? const Value.absent() : Value(includeInTotal),
       ),
     );
   }

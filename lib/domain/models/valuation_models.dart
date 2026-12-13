@@ -2,8 +2,8 @@ import 'asset_category.dart';
 
 /// Time-window selector for trend charts.
 enum TrendRange {
-  days7('近7天'),
-  days30('近30天'),
+  days7('7天'),
+  days30('30天'),
   monthly('按月'),
   yearly('按年'),
   all('全部');
@@ -158,18 +158,20 @@ final class TrendPoint {
       'deltaFromPreviousCents: $deltaFromPreviousCents)';
 }
 
-/// Monthly stacked asset composition bar (`liquid` vs `investment`).
+/// Monthly stacked asset & liability composition bar.
 final class MonthlyCategoryStackPoint {
   const MonthlyCategoryStackPoint({
     required this.monthKey,
     required this.liquidCents,
     required this.investmentCents,
+    this.liabilityCents = 0,
   });
 
   /// Month identifier in `YYYY-MM` format.
   final String monthKey;
   final int liquidCents;
   final int investmentCents;
+  final int liabilityCents;
 
   @override
   bool operator ==(Object other) {
@@ -177,16 +179,19 @@ final class MonthlyCategoryStackPoint {
     return other is MonthlyCategoryStackPoint &&
         other.monthKey == monthKey &&
         other.liquidCents == liquidCents &&
-        other.investmentCents == investmentCents;
+        other.investmentCents == investmentCents &&
+        other.liabilityCents == liabilityCents;
   }
 
   @override
-  int get hashCode => Object.hash(monthKey, liquidCents, investmentCents);
+  int get hashCode =>
+      Object.hash(monthKey, liquidCents, investmentCents, liabilityCents);
 
   @override
   String toString() =>
       'MonthlyCategoryStackPoint(monthKey: $monthKey, '
-      'liquidCents: $liquidCents, investmentCents: $investmentCents)';
+      'liquidCents: $liquidCents, investmentCents: $investmentCents, '
+      'liabilityCents: $liabilityCents)';
 }
 
 /// Ranked account balance entry with its proportion of the selected scope.
@@ -381,6 +386,111 @@ final class MonthlySummary {
   String toString() =>
       'MonthlySummary($year-${month.toString().padLeft(2, '0')}, '
       'endNetWorthCents: $endNetWorthCents, netChangeCents: $netChangeCents)';
+}
+
+/// One month's net-worth snapshot & monthly delta inside [YearlySummary].
+final class YearlyMonthlyPoint {
+  const YearlyMonthlyPoint({
+    required this.monthKey,
+    required this.month,
+    required this.netWorthCents,
+    required this.netChangeCents,
+  });
+
+  final String monthKey;
+  final int month;
+  final int netWorthCents;
+  final int netChangeCents;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is YearlyMonthlyPoint &&
+          other.monthKey == monthKey &&
+          other.month == month &&
+          other.netWorthCents == netWorthCents &&
+          other.netChangeCents == netChangeCents;
+
+  @override
+  int get hashCode =>
+      Object.hash(monthKey, month, netWorthCents, netChangeCents);
+}
+
+/// Aggregated yearly net-worth summary, monthly breakdown, and account deltas.
+final class YearlySummary {
+  const YearlySummary({
+    required this.year,
+    required this.startRefDate,
+    required this.endRefDate,
+    required this.endNetWorthCents,
+    required this.netChangeCents,
+    required this.netChangeRatio,
+    required this.peakNetWorthCents,
+    required this.peakDateKey,
+    required this.troughNetWorthCents,
+    required this.troughDateKey,
+    required this.endDebtRatio,
+    required this.debtRatioDelta,
+    required this.monthlyPoints,
+    required this.accountDeltas,
+    required this.isFirstYearFallback,
+  });
+
+  final int year;
+  final String startRefDate;
+  final String endRefDate;
+  final int endNetWorthCents;
+  final int netChangeCents;
+  final double? netChangeRatio;
+  final int peakNetWorthCents;
+  final String peakDateKey;
+  final int troughNetWorthCents;
+  final String troughDateKey;
+  final double? endDebtRatio;
+  final double? debtRatioDelta;
+  final List<YearlyMonthlyPoint> monthlyPoints;
+  final List<AccountDeltaItem> accountDeltas;
+  final bool isFirstYearFallback;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is YearlySummary &&
+        other.year == year &&
+        other.startRefDate == startRefDate &&
+        other.endRefDate == endRefDate &&
+        other.endNetWorthCents == endNetWorthCents &&
+        other.netChangeCents == netChangeCents &&
+        other.netChangeRatio == netChangeRatio &&
+        other.peakNetWorthCents == peakNetWorthCents &&
+        other.peakDateKey == peakDateKey &&
+        other.troughNetWorthCents == troughNetWorthCents &&
+        other.troughDateKey == troughDateKey &&
+        other.endDebtRatio == endDebtRatio &&
+        other.debtRatioDelta == debtRatioDelta &&
+        _listEquals(other.monthlyPoints, monthlyPoints) &&
+        _listEquals(other.accountDeltas, accountDeltas) &&
+        other.isFirstYearFallback == isFirstYearFallback;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        year,
+        startRefDate,
+        endRefDate,
+        endNetWorthCents,
+        netChangeCents,
+        netChangeRatio,
+        peakNetWorthCents,
+        peakDateKey,
+        troughNetWorthCents,
+        troughDateKey,
+        endDebtRatio,
+        debtRatioDelta,
+        Object.hashAll(monthlyPoints),
+        Object.hashAll(accountDeltas),
+        isFirstYearFallback,
+      );
 }
 
 /// Real-expense estimation report for a single pay cycle.

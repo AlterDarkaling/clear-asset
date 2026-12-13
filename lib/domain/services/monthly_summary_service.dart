@@ -119,6 +119,7 @@ final class MonthlySummaryService {
 
     final deltaCandidates = <_DeltaCandidate>[];
     for (final account in accounts) {
+      if (!account.includeInTotal) continue;
       final startCents = index.effectiveBalanceOn(account.id, startRefDate);
       final endCents = index.effectiveBalanceOn(account.id, endRefDate);
       final deltaCents = endCents - startCents;
@@ -173,6 +174,180 @@ final class MonthlySummaryService {
           .map((c) => c.item)
           .toList(growable: false),
       isFirstMonthFallback: isFirstMonthFallback,
+    );
+  }
+
+  /// Builds the [YearlySummary] for [year] as of [todayKey].
+  ///
+  /// Throws an [ArgumentError] if [year] begins after [todayKey].
+  YearlySummary buildYearlySummary({
+    required int year,
+    required String todayKey,
+    required List<AccountRow> accounts,
+    required List<BalanceSnapshotRow> snapshots,
+  }) {
+    DateKey.parse(todayKey);
+
+    final yearStartDate = DateKey.format(DateTime(year, 1, 1));
+    if (yearStartDate.compareTo(todayKey) > 0) {
+      throw ArgumentError.value(
+        year,
+        'year',
+        'Cannot build yearly summary for a future year after $todayKey',
+      );
+    }
+
+    final yearEndDate = DateKey.monthEnd(year, 12);
+    final endRefDate =
+        yearEndDate.compareTo(todayKey) > 0 ? todayKey : yearEndDate;
+    final prevYearEnd = DateKey.addDays(yearStartDate, -1);
+
+    final index = valuationEngine.buildIndex(snapshots);
+    final earliest = index.earliestDate;
+
+    final String startRefDate;
+    final bool isFirstYearFallback;
+    if (earliest != null && earliest.compareTo(prevYearEnd) <= 0) {
+      startRefDate = prevYearEnd;
+      isFirstYearFallback = false;
+    } else if (earliest != null &&
+        earliest.compareTo(yearStartDate) >= 0 &&
+        earliest.compareTo(endRefDate) <= 0) {
+      startRefDate = earliest;
+      isFirstYearFallback = true;
+    } else {
+      startRefDate = prevYearEnd;
+      isFirstYearFallback = false;
+    }
+
+    final startValuation = index.evaluateOn(startRefDate, accounts);
+    final endValuation = index.evaluateOn(endRefDate, accounts);
+
+    final netChangeCents =
+        endValuation.netWorthCents - startValuation.netWorthCents;
+    final double? netChangeRatio = startValuation.netWorthCents == 0
+        ? null
+        : netChangeCents / startValuation.netWorthCents.abs();
+
+    final double? debtRatioDelta =
+        (startValuation.debtRatio != null && endValuation.debtRatio != null)
+            ? endValuation.debtRatio! - startValuation.debtRatio!
+            : null;
+
+    final scanStartDate = isFirstYearFallback ? startRefDate : yearStartDate;
+    final scanStartDt = DateKey.parse(scanStartDate);
+    final endRefDt = DateKey.parse(endRefDate);
+    final totalDays = _calendarDaysBetween(scanStartDt, endRefDt);
+
+    late int peakNetWorthCents;
+    late String peakDateKey;
+    late int troughNetWorthCents;
+    late String troughDateKey;
+
+    for (var i = 0; i <= totalDays; i++) {
+      final dayKey = DateKey.format(
+        DateTime(scanStartDt.year, scanStartDt.month, scanStartDt.day + i),
+      );
+      final dayValuation = index.evaluateOn(dayKey, accounts);
+      final nw = dayValuation.netWorthCents;
+      if (i == 0) {
+        peakNetWorthCents = nw;
+        peakDateKey = dayKey;
+        troughNetWorthCents = nw;
+        troughDateKey = dayKey;
+      } else {
+        if (nw > peakNetWorthCents) {
+          peakNetWorthCents = nw;
+          peakDateKey = dayKey;
+        }
+        if (nw < troughNetWorthCents) {
+          troughNetWorthCents = nw;
+          troughDateKey = dayKey;
+        }
+      }
+    }
+
+    final monthlyPoints = <YearlyMonthlyPoint>[];
+    for (var m = 1; m <= endRefDt.month; m++) {
+      final mStart = DateKey.format(DateTime(year, m, 1));
+      final mEnd = DateKey.monthEnd(year, m);
+      final mEndRef = mEnd.compareTo(endRefDate) > 0 ? endRefDate : mEnd;
+      final prevMEnd = DateKey.addDays(mStart, -1);
+      final mStartRef = (earliest != null &&
+              earliest.compareTo(prevMEnd) > 0 &&
+              earliest.compareTo(mEndRef) <= 0)
+          ? earliest
+          : prevMEnd;
+
+      final mStartVal = index.evaluateOn(mStartRef, accounts);
+      final mEndVal = index.evaluateOn(mEndRef, accounts);
+      final monthKey = '$year-${m.toString().padLeft(2, '0')}';
+      monthlyPoints.add(
+        YearlyMonthlyPoint(
+          monthKey: monthKey,
+          month: m,
+          netWorthCents: mEndVal.netWorthCents,
+          netChangeCents: mEndVal.netWorthCents - mStartVal.netWorthCents,
+        ),
+      );
+    }
+
+    final deltaCandidates = <_DeltaCandidate>[];
+    for (final account in accounts) {
+      if (!account.includeInTotal) continue;
+      final startCents = index.effectiveBalanceOn(account.id, startRefDate);
+      final endCents = index.effectiveBalanceOn(account.id, endRefDate);
+      final deltaCents = endCents - startCents;
+      if (deltaCents == 0) continue;
+
+      deltaCandidates.add(
+        _DeltaCandidate(
+          sortOrder: account.sortOrder,
+          item: AccountDeltaItem(
+            accountId: account.id,
+            accountName: account.name,
+            category: AssetCategory.fromStorage(account.category),
+            iconKey: account.iconKey,
+            accentColor: account.accentColor,
+            startCents: startCents,
+            endCents: endCents,
+            deltaCents: deltaCents,
+          ),
+        ),
+      );
+    }
+
+    deltaCandidates.sort((a, b) {
+      final absCmp = b.item.deltaCents.abs().compareTo(
+            a.item.deltaCents.abs(),
+          );
+      if (absCmp != 0) return absCmp;
+      final signedCmp = b.item.deltaCents.compareTo(a.item.deltaCents);
+      if (signedCmp != 0) return signedCmp;
+      final sortCmp = a.sortOrder.compareTo(b.sortOrder);
+      if (sortCmp != 0) return sortCmp;
+      final nameCmp = a.item.accountName.compareTo(b.item.accountName);
+      if (nameCmp != 0) return nameCmp;
+      return a.item.accountId.compareTo(b.item.accountId);
+    });
+
+    return YearlySummary(
+      year: year,
+      startRefDate: startRefDate,
+      endRefDate: endRefDate,
+      endNetWorthCents: endValuation.netWorthCents,
+      netChangeCents: netChangeCents,
+      netChangeRatio: netChangeRatio,
+      peakNetWorthCents: peakNetWorthCents,
+      peakDateKey: peakDateKey,
+      troughNetWorthCents: troughNetWorthCents,
+      troughDateKey: troughDateKey,
+      endDebtRatio: endValuation.debtRatio,
+      debtRatioDelta: debtRatioDelta,
+      monthlyPoints: monthlyPoints,
+      accountDeltas:
+          deltaCandidates.map((c) => c.item).toList(growable: false),
+      isFirstYearFallback: isFirstYearFallback,
     );
   }
 

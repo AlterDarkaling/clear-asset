@@ -170,7 +170,7 @@ void main() {
 
   group('AnalyticsScreen segmented navigation & bottom clearance', () {
     testWidgets(
-      'AnalyticsScreen switches cleanly across 走势与结构, 月度总结, and 消费推算',
+      'AnalyticsScreen switches cleanly across 走势与结构, 总结, and 消费推算',
       (WidgetTester tester) async {
         await seedMultiMonthPortfolio();
         await pumpAnalytics(tester, insideShell: true);
@@ -180,7 +180,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('走势与结构'), findsOneWidget);
-        expect(find.text('月度总结'), findsOneWidget);
+        expect(find.text('总结'), findsOneWidget);
         expect(find.text('消费推算'), findsOneWidget);
 
         // Default tab: TrendStructureTab
@@ -193,8 +193,8 @@ void main() {
           greaterThanOrEqualTo(112),
         );
 
-        // Switch to 月度总结
-        await tester.tap(find.text('月度总结'));
+        // Switch to 总结
+        await tester.tap(find.text('总结'));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('monthly_summary_list')), findsOneWidget);
         expect(find.text('2026年12月'), findsOneWidget);
@@ -343,7 +343,7 @@ void main() {
           colorScheme: GainLossColorScheme.greenUpRedDown,
         );
 
-        await tester.tap(find.text('月度总结'));
+        await tester.tap(find.text('总结'));
         await tester.pumpAndSettle();
 
         // Next month button disabled on current month (2026年12月)
@@ -576,7 +576,7 @@ void main() {
         await pumpAnalytics(tester, masked: true);
 
         // MonthlySummaryTab masked + >100% debt ratio
-        await tester.tap(find.text('月度总结'));
+        await tester.tap(find.text('总结'));
         await tester.pumpAndSettle();
         expect(find.text('>100%'), findsOneWidget);
         expect(find.text(AmountText.maskedPlaceholder), findsAtLeastNWidgets(3));
@@ -617,7 +617,7 @@ void main() {
         expect(find.byType(LineChart), findsOneWidget);
         expect(find.text('¥19,500.00'), findsAtLeastNWidgets(1));
 
-        for (final label in ['近7天', '按月', '按年', '全部']) {
+        for (final label in ['7天', '按月', '按年', '全部']) {
           await tester.tap(find.text(label));
           await tester.pumpAndSettle();
           expect(find.byType(LineChart), findsOneWidget);
@@ -637,7 +637,7 @@ void main() {
           colorScheme: GainLossColorScheme.redUpGreenDown,
         );
 
-        await tester.tap(find.text('月度总结'));
+        await tester.tap(find.text('总结'));
         await tester.pumpAndSettle();
 
         final listFinder = find.byKey(const Key('monthly_summary_list'));
@@ -904,6 +904,101 @@ void main() {
 
         expect(find.byKey(const Key('payday_cycle_error_card')), findsNothing);
         expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'TrendStructureTab renders 5-segment range bar and includes liabilities in default 净资产 structure, evolution, and ranking',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester);
+
+        expect(find.byKey(const Key('trend_range_bar')), findsOneWidget);
+        for (final item in TrendRange.values) {
+          expect(
+            find.byKey(Key('range_segment_${item.name}')),
+            findsOneWidget,
+          );
+          expect(find.text(item.displayName), findsOneWidget);
+        }
+
+        final listFinder = find.byKey(const Key('trend_structure_list'));
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('macro_structure_card')),
+          listFinder,
+        );
+        expect(find.text('资产与负债结构'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('macro_structure_card')),
+            matching: find.text('负债'),
+          ),
+          findsWidgets,
+        );
+
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('monthly_stacked_chart_card')),
+          listFinder,
+        );
+        expect(find.text('资产与负债演进'), findsOneWidget);
+
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('account_ranking_card')),
+          listFinder,
+        );
+        expect(find.text('账户排行'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('account_ranking_card')),
+            matching: find.text('招行信用卡'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('account_ranking_card')),
+            matching: find.text('-¥2,500.00'),
+          ),
+          findsOneWidget,
+        );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      '总结 tab toggles 按月/按年 yearly view and supports quick year-month picker sheet',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester);
+
+        await tester.tap(find.text('总结'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('summary_period_mode_toggle')), findsOneWidget);
+        expect(find.byKey(const Key('monthly_summary_hero_card')), findsOneWidget);
+
+        // Quick year/month picker jumps directly to 2026年11月
+        await tester.tap(find.byKey(const Key('summary_period_picker_trigger')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('picker_year_2026')), findsOneWidget);
+        expect(find.byKey(const Key('picker_month_11')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('picker_month_11')));
+        await tester.pumpAndSettle();
+        expect(find.text('2026年11月'), findsOneWidget);
+
+        // Switch to 按年
+        await tester.tap(find.byKey(const Key('summary_mode_yearly')));
+        await tester.pumpAndSettle();
+        expect(find.text('2026年'), findsOneWidget);
+        expect(find.byKey(const Key('yearly_summary_hero_card')), findsOneWidget);
+        expect(find.byKey(const Key('yearly_monthly_bar_card')), findsOneWidget);
 
         await cleanupTreeAndDb(tester);
       },

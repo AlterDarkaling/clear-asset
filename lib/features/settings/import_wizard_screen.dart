@@ -137,7 +137,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
     final plans = <AccountImportPlan>[];
     for (final draft in selectedDrafts) {
       final List<ImportedDaySnapshot> snapshots;
-      if (parsed.isModeB) {
+      if (draft.source.isModeB) {
         final rawAnchor = draft.anchorController.text.trim();
         final anchorCents = rawAnchor.isEmpty
             ? 0
@@ -175,7 +175,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
           await ref.read(backupRepositoryProvider).importAccountSnapshots(
                 plans: plans,
                 conflictPolicy: _conflictPolicy,
-                sourceLabel: parsed.format.displayName,
+                sourceLabel: parsed.format.shortNote,
               );
       ref.invalidate(todayKeyProvider);
       if (mounted) {
@@ -320,7 +320,6 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
             for (var i = 0; i < _drafts.length; i++) ...[
               _AccountMappingCard(
                 draft: _drafts[i],
-                isModeB: _parsedFile!.isModeB,
                 todayKey: todayKey,
                 service: _service,
                 existingAccounts: existingAccounts,
@@ -511,7 +510,7 @@ class _ParsedSummaryCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             '共解析 ${parsed.rawRecordCount} 条原始记录 → 按自然日分隔合并为 '
-            '${parsed.totalMergedDayCount} 条每日节点（${parsed.accounts.length} 个账户）'
+            '${parsed.accounts.length} 个账户 · ${parsed.totalMergedDayCount} 条每日节点'
             '${parsed.skippedNeutralCount > 0 ? '，已跳过 ${parsed.skippedNeutralCount} 条中性/不计收支记录' : ''}',
             style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
           ),
@@ -555,7 +554,7 @@ class _ModeBCaveatBanner extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '当前为流水账单（模式 B 锚点倒推）：同一天多笔收支与互转已在自然日内抵消；请确认各账户今日基准余额。由于微信/支付宝账单不含纯银行卡间独立流水，银行卡余额建议直接用“银行对账单”或手动微调。',
+              '当前为流水账单，按自然日归并后通过基准日余额倒推历史快照。微信与支付宝账单不含纯银行卡间流水，银行卡余额建议用银行对账单或手动微调。',
               style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
             ),
           ),
@@ -568,7 +567,6 @@ class _ModeBCaveatBanner extends StatelessWidget {
 class _AccountMappingCard extends StatelessWidget {
   const _AccountMappingCard({
     required this.draft,
-    required this.isModeB,
     required this.todayKey,
     required this.service,
     required this.existingAccounts,
@@ -578,7 +576,6 @@ class _AccountMappingCard extends StatelessWidget {
   });
 
   final _AccountMappingDraft draft;
-  final bool isModeB;
   final String todayKey;
   final TabularImportService service;
   final List<AccountWithBalance> existingAccounts;
@@ -588,6 +585,7 @@ class _AccountMappingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isModeB = draft.source.isModeB;
     final warningAmber = theme.brightness == Brightness.dark
         ? const Color(0xFFF59E0B)
         : const Color(0xFFD97706);
@@ -644,7 +642,8 @@ class _AccountMappingCard extends StatelessWidget {
                     Text(
                       '${draft.source.earliestDateKey ?? '-'} ~ '
                       '${draft.source.latestDateKey ?? '-'} · '
-                      '${draft.source.mergedDayCount} 个自然日',
+                      '${draft.source.mergedDayCount} 个自然日'
+                      '${isModeB ? '' : ' · 精确余额'}',
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
@@ -733,14 +732,14 @@ class _AccountMappingCard extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   '倒推预览：首日 ${MoneyParser.formatCents(modeBPreview.earliestBalanceCents ?? 0)} '
-                  '→ 基准日 ${MoneyParser.formatCents(modeBPreview.latestBalanceCents ?? 0)} '
-                  '（生成 ${modeBPreview.snapshots.length} 个日终节点）',
+                  '→ 基准日 ${MoneyParser.formatCents(modeBPreview.latestBalanceCents ?? 0)}'
+                  '，生成 ${modeBPreview.snapshots.length} 个日终节点',
                   style: theme.textTheme.bodySmall,
                 ),
                 if (modeBPreview.clampedNegativeDaysCount > 0) ...[
                   const SizedBox(height: 4),
                   Text(
-                    '⚠️ 有 ${modeBPreview.clampedNegativeDaysCount} 天倒推低于 0 已自动归零（通常因缺少早期充值或跨卡转入记录）',
+                    '⚠️ 有 ${modeBPreview.clampedNegativeDaysCount} 天倒推低于 0 已自动归零，通常因缺少早期充值或跨卡转入记录',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: warningAmber,
                     ),

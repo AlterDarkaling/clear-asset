@@ -11,6 +11,7 @@ AccountRow _account({
   required String name,
   required AssetCategory category,
   int sortOrder = 0,
+  bool includeInTotal = true,
 }) {
   return AccountRow(
     id: id,
@@ -19,6 +20,7 @@ AccountRow _account({
     iconKey: id,
     accentColor: 0xFF007AFF,
     sortOrder: sortOrder,
+    includeInTotal: includeInTotal,
     isArchived: false,
     createdAt: '2025-01-01T00:00:00.000000Z',
   );
@@ -1036,6 +1038,56 @@ void main() {
           ),
           isEmpty,
         );
+      },
+    );
+
+    test(
+      'excludes includeInTotal=false liquid accounts from payday expense calculation',
+      () {
+        final accounts = [
+          _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
+          _account(
+            id: 'excluded',
+            name: '代管资金',
+            category: AssetCategory.liquid,
+            includeInTotal: false,
+          ),
+        ];
+        final snapshots = [
+          _snapshot(accountId: 'cmb', date: '2026-11-09', cents: 1000000),
+          _snapshot(accountId: 'excluded', date: '2026-11-09', cents: 500000),
+          _snapshot(accountId: 'cmb', date: '2026-11-20', cents: 1300000),
+          _snapshot(accountId: 'excluded', date: '2026-11-20', cents: 9900000),
+        ];
+        const cycles = [
+          PayCycleRow(
+            cycleKey: '2026-11',
+            startDate: '2026-11-10',
+            endDate: '2026-12-09',
+            isManualOverride: false,
+          ),
+        ];
+        final adjustments = [
+          _adjustment(
+            id: 'sal1',
+            cycleKey: '2026-11',
+            type: AdjustmentType.salary,
+            cents: 1000000,
+          ),
+        ];
+
+        final reports = service.evaluateRecentCycles(
+          cycles: cycles,
+          todayKey: '2026-11-20',
+          accounts: accounts,
+          snapshots: snapshots,
+          adjustments: adjustments,
+        );
+
+        expect(reports, hasLength(1));
+        // Only cmb counted: 1,300,000 - 1,000,000 = +300,000 liquid growth -> 1,000,000 - 300,000 = 700,000 spending
+        expect(reports.single.liquidNetDeltaCents, 300000);
+        expect(reports.single.estimatedSpendingCents, 700000);
       },
     );
   });
