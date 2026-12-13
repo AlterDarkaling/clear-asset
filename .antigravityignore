@@ -1,0 +1,11 @@
+# Heavy generated & build artifacts excluded from indexing
+build/
+android/build/
+android/.gradle/
+.dart_tool/
+coverage/
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/ephemeral/
+macos/Flutter/ephemeral/
+.superpowers/
