@@ -1,4 +1,5 @@
 import 'package:clear_asset/core/theme/semantic_colors.dart';
+import 'package:clear_asset/features/analytics/analytics_providers.dart';
 import 'package:clear_asset/features/analytics/widgets/monthly_summary_tab.dart';
 import 'package:clear_asset/features/analytics/widgets/payday_expense_tab.dart';
 import 'package:clear_asset/features/analytics/widgets/trend_structure_tab.dart';
@@ -25,6 +26,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
     final masked = ref.watch(amountMaskedProvider);
+    final hasExcludedAccounts = ref.watch(hasExcludedAccountsProvider);
+    final includeExcluded = ref.watch(includeExcludedAccountsProvider);
 
     return Scaffold(
       body: SafeArea(
@@ -43,6 +46,15 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                         style: theme.textTheme.titleLarge,
                       ),
                       const Spacer(),
+                      if (_selectedSegment != 2 && hasExcludedAccounts) ...[
+                        _IncludeExcludedTogglePill(
+                          selected: includeExcluded,
+                          onTap: () => ref
+                              .read(includeExcludedAccountsProvider.notifier)
+                              .toggle(),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
                       IconButton(
                         key: const Key('analytics_eye_toggle_button'),
                         onPressed: () =>
@@ -96,6 +108,51 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
               },
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _IncludeExcludedTogglePill extends StatelessWidget {
+  const _IncludeExcludedTogglePill({
+    required this.selected,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    final accent = theme.colorScheme.primary;
+
+    return InkWell(
+      key: const Key('analytics_include_excluded_toggle'),
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: 0.14)
+              : semantic.cardBackground,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? accent : semantic.cardBorder,
+            width: 1,
+          ),
+        ),
+        child: Text(
+          '含未计入',
+          style: theme.textTheme.labelMedium?.copyWith(
+            fontSize: 12,
+            color: selected ? accent : theme.colorScheme.onSurfaceVariant,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          ),
         ),
       ),
     );

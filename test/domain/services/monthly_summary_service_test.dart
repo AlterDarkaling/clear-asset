@@ -355,6 +355,33 @@ void main() {
         );
         expect(yearly.accountDeltas.first.deltaCents, 50000);
         expect(yearly.accountDeltas.last.deltaCents, -10000);
+
+        // With includeExcluded=true, both monthly & yearly summaries include ignored account
+        final monthlyWithExcluded = service.buildSummary(
+          year: 2026,
+          month: 12,
+          todayKey: '2026-12-12',
+          accounts: accounts,
+          snapshots: snapshots,
+          includeExcluded: true,
+        );
+        expect(monthlyWithExcluded.endNetWorthCents, 1374567);
+        expect(
+          monthlyWithExcluded.accountDeltas
+              .firstWhere((d) => d.accountId == 'ignored')
+              .includeInTotal,
+          isFalse,
+        );
+
+        final yearlyWithExcluded = service.buildYearlySummary(
+          year: 2026,
+          todayKey: '2026-12-12',
+          accounts: accounts,
+          snapshots: snapshots,
+          includeExcluded: true,
+        );
+        expect(yearlyWithExcluded.endNetWorthCents, 1374567);
+        expect(yearlyWithExcluded.netChangeCents, 60000 + (1234567 - 999999));
       },
     );
   });

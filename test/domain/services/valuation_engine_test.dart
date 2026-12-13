@@ -827,6 +827,51 @@ void main() {
           snapshots: snapshots,
         );
         expect(rank.map((e) => e.accountId).toList(), ['cmb']);
+
+        // When includeExcluded=true, excluded accounts are included everywhere.
+        final valWithExcluded = engine.evaluateOn(
+          '2026-12-10',
+          accounts,
+          snapshots,
+          includeExcluded: true,
+        );
+        expect(valWithExcluded.totalLiquidCents, 600000);
+        expect(valWithExcluded.totalLiabilityCents, 200000);
+        expect(valWithExcluded.netWorthCents, 400000);
+
+        final trendWithExcluded = engine.buildTrendSeries(
+          metric: TrendMetric.netWorth,
+          range: TrendRange.all,
+          todayKey: '2026-12-10',
+          accounts: accounts,
+          snapshots: snapshots,
+          includeExcluded: true,
+        );
+        expect(trendWithExcluded.every((p) => p.valueCents == 400000), isTrue);
+
+        final evoWithExcluded = engine.buildMonthlyCategoryEvolution(
+          todayKey: '2026-12-10',
+          maxMonths: 12,
+          accounts: accounts,
+          snapshots: snapshots,
+          includeExcluded: true,
+        );
+        expect(evoWithExcluded.last.liquidCents, 600000);
+        expect(evoWithExcluded.last.liabilityCents, 200000);
+
+        final rankWithExcluded = engine.buildAccountRanking(
+          dateKey: '2026-12-10',
+          scope: TrendMetric.netWorth,
+          accounts: accounts,
+          snapshots: snapshots,
+          includeExcluded: true,
+        );
+        expect(
+          rankWithExcluded.map((e) => e.accountId).toList(),
+          ['hidden_loan', 'hidden_debt', 'cmb'],
+        );
+        expect(rankWithExcluded.first.includeInTotal, isFalse);
+        expect(rankWithExcluded.last.includeInTotal, isTrue);
       },
     );
   });

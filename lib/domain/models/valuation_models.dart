@@ -204,6 +204,7 @@ final class AccountBalanceRankItem {
     required this.accentColor,
     required this.balanceCents,
     required this.shareRatio,
+    this.includeInTotal = true,
   });
 
   final String accountId;
@@ -213,6 +214,7 @@ final class AccountBalanceRankItem {
   final int accentColor;
   final int balanceCents;
   final double shareRatio;
+  final bool includeInTotal;
 
   @override
   bool operator ==(Object other) {
@@ -224,7 +226,8 @@ final class AccountBalanceRankItem {
         other.iconKey == iconKey &&
         other.accentColor == accentColor &&
         other.balanceCents == balanceCents &&
-        other.shareRatio == shareRatio;
+        other.shareRatio == shareRatio &&
+        other.includeInTotal == includeInTotal;
   }
 
   @override
@@ -236,6 +239,7 @@ final class AccountBalanceRankItem {
         accentColor,
         balanceCents,
         shareRatio,
+        includeInTotal,
       );
 
   @override
@@ -255,6 +259,7 @@ final class AccountDeltaItem {
     required this.startCents,
     required this.endCents,
     required this.deltaCents,
+    this.includeInTotal = true,
   });
 
   final String accountId;
@@ -265,6 +270,7 @@ final class AccountDeltaItem {
   final int startCents;
   final int endCents;
   final int deltaCents;
+  final bool includeInTotal;
 
   @override
   bool operator ==(Object other) {
@@ -277,7 +283,8 @@ final class AccountDeltaItem {
         other.accentColor == accentColor &&
         other.startCents == startCents &&
         other.endCents == endCents &&
-        other.deltaCents == deltaCents;
+        other.deltaCents == deltaCents &&
+        other.includeInTotal == includeInTotal;
   }
 
   @override
@@ -290,6 +297,7 @@ final class AccountDeltaItem {
         startCents,
         endCents,
         deltaCents,
+        includeInTotal,
       );
 
   @override

@@ -32,6 +32,7 @@ final class MonthlySummaryService {
     required String todayKey,
     required List<AccountRow> accounts,
     required List<BalanceSnapshotRow> snapshots,
+    bool includeExcluded = false,
   }) {
     RangeError.checkValueInInterval(month, 1, 12, 'month');
     DateKey.parse(todayKey);
@@ -68,8 +69,16 @@ final class MonthlySummaryService {
       isFirstMonthFallback = false;
     }
 
-    final startValuation = index.evaluateOn(startRefDate, accounts);
-    final endValuation = index.evaluateOn(endRefDate, accounts);
+    final startValuation = index.evaluateOn(
+      startRefDate,
+      accounts,
+      includeExcluded: includeExcluded,
+    );
+    final endValuation = index.evaluateOn(
+      endRefDate,
+      accounts,
+      includeExcluded: includeExcluded,
+    );
 
     final netChangeCents =
         endValuation.netWorthCents - startValuation.netWorthCents;
@@ -98,7 +107,11 @@ final class MonthlySummaryService {
       final dayKey = DateKey.format(
         DateTime(scanStartDt.year, scanStartDt.month, scanStartDt.day + i),
       );
-      final dayValuation = index.evaluateOn(dayKey, accounts);
+      final dayValuation = index.evaluateOn(
+        dayKey,
+        accounts,
+        includeExcluded: includeExcluded,
+      );
       final nw = dayValuation.netWorthCents;
       if (i == 0) {
         peakNetWorthCents = nw;
@@ -119,7 +132,7 @@ final class MonthlySummaryService {
 
     final deltaCandidates = <_DeltaCandidate>[];
     for (final account in accounts) {
-      if (!account.includeInTotal) continue;
+      if (!includeExcluded && !account.includeInTotal) continue;
       final startCents = index.effectiveBalanceOn(account.id, startRefDate);
       final endCents = index.effectiveBalanceOn(account.id, endRefDate);
       final deltaCents = endCents - startCents;
@@ -137,6 +150,7 @@ final class MonthlySummaryService {
             startCents: startCents,
             endCents: endCents,
             deltaCents: deltaCents,
+            includeInTotal: account.includeInTotal,
           ),
         ),
       );
@@ -185,6 +199,7 @@ final class MonthlySummaryService {
     required String todayKey,
     required List<AccountRow> accounts,
     required List<BalanceSnapshotRow> snapshots,
+    bool includeExcluded = false,
   }) {
     DateKey.parse(todayKey);
 
@@ -220,8 +235,16 @@ final class MonthlySummaryService {
       isFirstYearFallback = false;
     }
 
-    final startValuation = index.evaluateOn(startRefDate, accounts);
-    final endValuation = index.evaluateOn(endRefDate, accounts);
+    final startValuation = index.evaluateOn(
+      startRefDate,
+      accounts,
+      includeExcluded: includeExcluded,
+    );
+    final endValuation = index.evaluateOn(
+      endRefDate,
+      accounts,
+      includeExcluded: includeExcluded,
+    );
 
     final netChangeCents =
         endValuation.netWorthCents - startValuation.netWorthCents;
@@ -248,7 +271,11 @@ final class MonthlySummaryService {
       final dayKey = DateKey.format(
         DateTime(scanStartDt.year, scanStartDt.month, scanStartDt.day + i),
       );
-      final dayValuation = index.evaluateOn(dayKey, accounts);
+      final dayValuation = index.evaluateOn(
+        dayKey,
+        accounts,
+        includeExcluded: includeExcluded,
+      );
       final nw = dayValuation.netWorthCents;
       if (i == 0) {
         peakNetWorthCents = nw;
@@ -279,8 +306,16 @@ final class MonthlySummaryService {
           ? earliest
           : prevMEnd;
 
-      final mStartVal = index.evaluateOn(mStartRef, accounts);
-      final mEndVal = index.evaluateOn(mEndRef, accounts);
+      final mStartVal = index.evaluateOn(
+        mStartRef,
+        accounts,
+        includeExcluded: includeExcluded,
+      );
+      final mEndVal = index.evaluateOn(
+        mEndRef,
+        accounts,
+        includeExcluded: includeExcluded,
+      );
       final monthKey = '$year-${m.toString().padLeft(2, '0')}';
       monthlyPoints.add(
         YearlyMonthlyPoint(
@@ -294,7 +329,7 @@ final class MonthlySummaryService {
 
     final deltaCandidates = <_DeltaCandidate>[];
     for (final account in accounts) {
-      if (!account.includeInTotal) continue;
+      if (!includeExcluded && !account.includeInTotal) continue;
       final startCents = index.effectiveBalanceOn(account.id, startRefDate);
       final endCents = index.effectiveBalanceOn(account.id, endRefDate);
       final deltaCents = endCents - startCents;
@@ -312,6 +347,7 @@ final class MonthlySummaryService {
             startCents: startCents,
             endCents: endCents,
             deltaCents: deltaCents,
+            includeInTotal: account.includeInTotal,
           ),
         ),
       );

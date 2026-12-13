@@ -4,6 +4,7 @@ import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/core/widgets/excluded_badge.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
@@ -31,7 +32,7 @@ class _TrendStructureTabState extends ConsumerState<TrendStructureTab> {
     final range = ref.watch(selectedTrendRangeProvider);
     final masked = ref.watch(amountMaskedProvider);
     final trendAsync = ref.watch(trendSeriesProvider);
-    final valuationAsync = ref.watch(currentPortfolioValuationProvider);
+    final valuationAsync = ref.watch(trendPortfolioValuationProvider);
     final stackAsync = ref.watch(monthlyCategoryEvolutionProvider);
     final rankingAsync = ref.watch(accountRankingProvider);
 
@@ -1217,13 +1218,23 @@ class _AccountRankRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    item.accountName,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          item.accountName,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (!item.includeInTotal) ...[
+                        const SizedBox(width: 6),
+                        const ExcludedBadge(),
+                      ],
+                    ],
                   ),
                   Text(
                     item.category.displayName,

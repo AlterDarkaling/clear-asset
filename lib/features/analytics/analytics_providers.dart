@@ -40,6 +40,33 @@ final selectedTrendRangeProvider =
   SelectedTrendRangeNotifier.new,
 );
 
+/// Optional analytics-only toggle shared across Trends & Summary to temporarily
+/// include accounts marked `includeInTotal == false` without altering Home.
+class IncludeExcludedAccountsNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void toggle() {
+    state = !state;
+  }
+
+  void set(bool value) {
+    state = value;
+  }
+}
+
+final includeExcludedAccountsProvider =
+    NotifierProvider<IncludeExcludedAccountsNotifier, bool>(
+  IncludeExcludedAccountsNotifier.new,
+);
+
+/// Whether at least one account currently has `includeInTotal == false`.
+final hasExcludedAccountsProvider = Provider<bool>((ref) {
+  final accounts = ref.watch(allAccountsProvider).value;
+  if (accounts == null) return false;
+  return accounts.any((a) => !a.includeInTotal);
+});
+
 /// Selected period granularity in Summary tab (`按月` vs `按年`).
 enum SummaryPeriodMode {
   monthly('按月'),
@@ -196,6 +223,26 @@ AsyncValue<R> _combine2<A, B, R>(
   return AsyncValue.data(combine(aVal, bVal));
 }
 
+final trendPortfolioValuationProvider =
+    Provider<AsyncValue<PortfolioValuation>>((ref) {
+  final accountsAsync = ref.watch(allAccountsProvider);
+  final snapshotsAsync = ref.watch(allSnapshotsProvider);
+  final engine = ref.watch(valuationEngineProvider);
+  final todayKey = ref.watch(todayKeyProvider);
+  final includeExcluded = ref.watch(includeExcludedAccountsProvider);
+
+  return _combine2(
+    accountsAsync,
+    snapshotsAsync,
+    (accounts, snapshots) => engine.evaluateOn(
+      todayKey,
+      accounts,
+      snapshots,
+      includeExcluded: includeExcluded,
+    ),
+  );
+});
+
 final trendSeriesProvider = Provider<AsyncValue<List<TrendPoint>>>((ref) {
   final accountsAsync = ref.watch(allAccountsProvider);
   final snapshotsAsync = ref.watch(allSnapshotsProvider);
@@ -203,6 +250,7 @@ final trendSeriesProvider = Provider<AsyncValue<List<TrendPoint>>>((ref) {
   final todayKey = ref.watch(todayKeyProvider);
   final metric = ref.watch(selectedTrendMetricProvider);
   final range = ref.watch(selectedTrendRangeProvider);
+  final includeExcluded = ref.watch(includeExcludedAccountsProvider);
 
   return _combine2(
     accountsAsync,
@@ -213,6 +261,7 @@ final trendSeriesProvider = Provider<AsyncValue<List<TrendPoint>>>((ref) {
       todayKey: todayKey,
       accounts: accounts,
       snapshots: snapshots,
+      includeExcluded: includeExcluded,
     ),
   );
 });
@@ -223,6 +272,7 @@ final monthlyCategoryEvolutionProvider =
   final snapshotsAsync = ref.watch(allSnapshotsProvider);
   final engine = ref.watch(valuationEngineProvider);
   final todayKey = ref.watch(todayKeyProvider);
+  final includeExcluded = ref.watch(includeExcludedAccountsProvider);
 
   return _combine2(
     accountsAsync,
@@ -232,6 +282,7 @@ final monthlyCategoryEvolutionProvider =
       maxMonths: 12,
       accounts: accounts,
       snapshots: snapshots,
+      includeExcluded: includeExcluded,
     ),
   );
 });
@@ -243,6 +294,7 @@ final accountRankingProvider =
   final engine = ref.watch(valuationEngineProvider);
   final todayKey = ref.watch(todayKeyProvider);
   final metric = ref.watch(selectedTrendMetricProvider);
+  final includeExcluded = ref.watch(includeExcludedAccountsProvider);
 
   return _combine2(
     accountsAsync,
@@ -252,6 +304,7 @@ final accountRankingProvider =
       scope: metric,
       accounts: accounts,
       snapshots: snapshots,
+      includeExcluded: includeExcluded,
     ),
   );
 });
@@ -262,6 +315,7 @@ final monthlySummaryProvider = Provider<AsyncValue<MonthlySummary>>((ref) {
   final service = ref.watch(monthlySummaryServiceProvider);
   final todayKey = ref.watch(todayKeyProvider);
   final selected = ref.watch(selectedMonthProvider);
+  final includeExcluded = ref.watch(includeExcludedAccountsProvider);
   final todayDt = DateKey.parse(todayKey);
 
   // Clamp against future months if todayKey shifts in tests.
@@ -279,6 +333,7 @@ final monthlySummaryProvider = Provider<AsyncValue<MonthlySummary>>((ref) {
       todayKey: todayKey,
       accounts: accounts,
       snapshots: snapshots,
+      includeExcluded: includeExcluded,
     ),
   );
 });
@@ -289,6 +344,7 @@ final yearlySummaryProvider = Provider<AsyncValue<YearlySummary>>((ref) {
   final service = ref.watch(monthlySummaryServiceProvider);
   final todayKey = ref.watch(todayKeyProvider);
   final selectedYear = ref.watch(selectedYearProvider);
+  final includeExcluded = ref.watch(includeExcludedAccountsProvider);
   final todayYear = DateKey.parse(todayKey).year;
   final effectiveYear = selectedYear > todayYear ? todayYear : selectedYear;
 
@@ -300,6 +356,7 @@ final yearlySummaryProvider = Provider<AsyncValue<YearlySummary>>((ref) {
       todayKey: todayKey,
       accounts: accounts,
       snapshots: snapshots,
+      includeExcluded: includeExcluded,
     ),
   );
 });

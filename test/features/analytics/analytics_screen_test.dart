@@ -1003,6 +1003,99 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      '含未计入 toggle is hidden when no excluded account exists, and toggles both 走势与结构 and 总结 when present',
+      (WidgetTester tester) async {
+        // Case 1: no excluded accounts -> toggle hidden
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester);
+        expect(
+          find.byKey(const Key('analytics_include_excluded_toggle')),
+          findsNothing,
+        );
+
+        // Case 2: add an excluded investment account
+        final fundId = await accountRepo.createAccount(
+          name: '长期基金',
+          category: AssetCategory.investment,
+          iconKey: 'fund',
+          accentColor: 0xFF7C3AED,
+          includeInTotal: false,
+          initialBalanceCents: 100000, // 1,000.00
+          initialDateKey: '2026-11-30',
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: fundId,
+          recordDate: '2026-12-12',
+          balanceCents: 300000, // 3,000.00 (+2,000.00 in Dec)
+        );
+        await tester.pumpAndSettle();
+
+        final toggleFinder =
+            find.byKey(const Key('analytics_include_excluded_toggle'));
+        expect(toggleFinder, findsOneWidget);
+
+        // Default OFF: TrendStructureTab excludes 长期基金 (NW remains ¥17,000.00)
+        expect(find.text('¥17,000.00'), findsWidgets);
+        expect(find.text('¥20,000.00'), findsNothing);
+
+        // Turn ON 含未计入 -> TrendStructureTab includes 长期基金 (NW = ¥20,000.00)
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(find.text('¥20,000.00'), findsWidgets);
+
+        final trendList = find.byKey(const Key('trend_structure_list'));
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('account_ranking_card')),
+          trendList,
+        );
+        expect(find.text('长期基金'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('account_ranking_card')),
+            matching: find.text('不计入'),
+          ),
+          findsOneWidget,
+        );
+
+        // Shared with 总结 tab: end NW = ¥20,000.00, delta = +¥6,000.00 (+4000 +2000)
+        await tester.tap(find.text('总结'));
+        await tester.pumpAndSettle();
+        expect(toggleFinder, findsOneWidget);
+        expect(find.text('¥20,000.00'), findsWidgets);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('monthly_summary_hero_card')),
+            matching: find.text('+¥6,000.00'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('monthly_account_delta_card')),
+            matching: find.text('不计入'),
+          ),
+          findsOneWidget,
+        );
+
+        // PaydayExpenseTab hides 含未计入 toggle
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+        expect(toggleFinder, findsNothing);
+
+        // Back to 总结 & turn OFF -> reverts to ¥17,000.00
+        await tester.tap(find.text('总结'));
+        await tester.pumpAndSettle();
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(find.text('¥17,000.00'), findsWidgets);
+        expect(find.text('¥20,000.00'), findsNothing);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
 }
 

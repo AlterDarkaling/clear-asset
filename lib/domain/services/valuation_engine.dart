@@ -73,22 +73,28 @@ final class SnapshotIndex {
   /// Evaluates the full portfolio valuation on [dateKey] across [accounts].
   PortfolioValuation evaluateOn(
     String dateKey,
-    List<AccountRow> accounts,
-  ) {
+    List<AccountRow> accounts, {
+    bool includeExcluded = false,
+  }) {
     final parsed = _parseAccounts(accounts);
-    return _evaluateParsed(dateKey, parsed);
+    return _evaluateParsed(
+      dateKey,
+      parsed,
+      includeExcluded: includeExcluded,
+    );
   }
 
   PortfolioValuation _evaluateParsed(
     String dateKey,
-    List<_ParsedAccount> parsedAccounts,
-  ) {
+    List<_ParsedAccount> parsedAccounts, {
+    bool includeExcluded = false,
+  }) {
     var totalLiquidCents = 0;
     var totalInvestmentCents = 0;
     var totalLiabilityCents = 0;
 
     for (final item in parsedAccounts) {
-      if (!item.row.includeInTotal) continue;
+      if (!includeExcluded && !item.row.includeInTotal) continue;
       final balance = effectiveBalanceOn(item.row.id, dateKey);
       switch (item.category) {
         case AssetCategory.liquid:
@@ -169,11 +175,16 @@ final class ValuationEngine {
   PortfolioValuation evaluateOn(
     String dateKey,
     List<AccountRow> accounts,
-    List<BalanceSnapshotRow> snapshots,
-  ) {
+    List<BalanceSnapshotRow> snapshots, {
+    bool includeExcluded = false,
+  }) {
     DateKey.parse(dateKey);
     final index = SnapshotIndex.fromSnapshots(snapshots);
-    return index.evaluateOn(dateKey, accounts);
+    return index.evaluateOn(
+      dateKey,
+      accounts,
+      includeExcluded: includeExcluded,
+    );
   }
 
   /// Returns the earliest `recordDate` present in [snapshots], or `null` when
@@ -196,6 +207,7 @@ final class ValuationEngine {
     required String todayKey,
     required List<AccountRow> accounts,
     required List<BalanceSnapshotRow> snapshots,
+    bool includeExcluded = false,
   }) {
     final todayDt = DateKey.parse(todayKey);
     final index = SnapshotIndex.fromSnapshots(snapshots);
@@ -218,7 +230,11 @@ final class ValuationEngine {
     int? previousValue;
 
     for (final dateKey in sampleDates) {
-      final valuation = index._evaluateParsed(dateKey, parsedAccounts);
+      final valuation = index._evaluateParsed(
+        dateKey,
+        parsedAccounts,
+        includeExcluded: includeExcluded,
+      );
       final valueCents = switch (metric) {
         TrendMetric.netWorth => valuation.netWorthCents,
         TrendMetric.totalAsset => valuation.totalAssetCents,
@@ -246,6 +262,7 @@ final class ValuationEngine {
     required int maxMonths,
     required List<AccountRow> accounts,
     required List<BalanceSnapshotRow> snapshots,
+    bool includeExcluded = false,
   }) {
     final todayDt = DateKey.parse(todayKey);
     if (maxMonths <= 0) {
@@ -282,7 +299,11 @@ final class ValuationEngine {
     for (final (y, m) in sliced) {
       final isCurrentMonth = y == todayDt.year && m == todayDt.month;
       final sampleDate = isCurrentMonth ? todayKey : DateKey.monthEnd(y, m);
-      final valuation = index._evaluateParsed(sampleDate, parsedAccounts);
+      final valuation = index._evaluateParsed(
+        sampleDate,
+        parsedAccounts,
+        includeExcluded: includeExcluded,
+      );
       final monthKey =
           '${y.toString().padLeft(4, '0')}-${m.toString().padLeft(2, '0')}';
       points.add(
@@ -310,6 +331,7 @@ final class ValuationEngine {
     required TrendMetric scope,
     required List<AccountRow> accounts,
     required List<BalanceSnapshotRow> snapshots,
+    bool includeExcluded = false,
   }) {
     DateKey.parse(dateKey);
     final index = SnapshotIndex.fromSnapshots(snapshots);
@@ -318,7 +340,7 @@ final class ValuationEngine {
     var totalCents = 0;
 
     for (final account in accounts) {
-      if (!account.includeInTotal) continue;
+      if (!includeExcluded && !account.includeInTotal) continue;
       final category = AssetCategory.fromStorage(account.category);
       final matchesScope = switch (scope) {
         TrendMetric.netWorth => true,
@@ -364,6 +386,7 @@ final class ValuationEngine {
             accentColor: c.account.accentColor,
             balanceCents: c.balanceCents,
             shareRatio: totalCents > 0 ? c.balanceCents / totalCents : 0.0,
+            includeInTotal: c.account.includeInTotal,
           ),
         )
         .toList(growable: false);

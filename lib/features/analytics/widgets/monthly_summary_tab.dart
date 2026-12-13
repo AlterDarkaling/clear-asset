@@ -5,6 +5,7 @@ import 'package:clear_asset/core/utils/date_key.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/core/widgets/excluded_badge.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
 import 'package:clear_asset/features/analytics/analytics_providers.dart';
@@ -1064,13 +1065,23 @@ class _AccountDeltaRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                item.accountName,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      item.accountName,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (!item.includeInTotal) ...[
+                    const SizedBox(width: 6),
+                    const ExcludedBadge(),
+                  ],
+                ],
               ),
               Text(
                 '$startStr → $endStr',

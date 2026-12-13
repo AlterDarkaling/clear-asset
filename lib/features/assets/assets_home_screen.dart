@@ -1,6 +1,7 @@
 import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/core/widgets/excluded_badge.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
@@ -440,24 +441,8 @@ class _AccountListRow extends StatelessWidget {
                     ),
                     if (!item.account.includeInTotal) ...[
                       const SizedBox(width: 6),
-                      Container(
+                      ExcludedBadge(
                         key: Key('excluded_badge_${item.account.id}'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.onSurfaceVariant
-                              .withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '不计入',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            fontSize: 10,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
                       ),
                     ],
                   ],
