@@ -1,0 +1,565 @@
+import 'package:clear_asset/app/navigation_shell.dart';
+import 'package:clear_asset/core/theme/app_theme.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/core/widgets/frosted_container.dart';
+import 'package:clear_asset/data/db/app_database.dart';
+import 'package:clear_asset/data/repositories/account_repository.dart';
+import 'package:clear_asset/data/repositories/snapshot_repository.dart';
+import 'package:clear_asset/domain/models/asset_category.dart';
+import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/features/assets/account_form_screen.dart';
+import 'package:clear_asset/features/assets/assets_providers.dart';
+import 'package:clear_asset/features/assets/balance_edit_sheet.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  const todayKey = '2026-12-12';
+  late AppDatabase db;
+  late AccountRepository accountRepo;
+  late SnapshotRepository snapshotRepo;
+  bool dbClosed = false;
+
+  setUp(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    dbClosed = false;
+    db = AppDatabase(NativeDatabase.memory());
+    accountRepo = AccountRepository(db);
+    snapshotRepo = SnapshotRepository(db);
+  });
+
+  tearDown(() async {
+    if (!dbClosed) {
+      await db.close().timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+  });
+
+  Future<void> cleanupTreeAndDb(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 1));
+    dbClosed = true;
+    await tester.runAsync(() => db.close());
+  }
+
+  Future<void> pumpShell(
+    WidgetTester tester, {
+    Widget? home,
+  }) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          todayKeyProvider.overrideWithValue(todayKey),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(GainLossColorScheme.greenUpRedDown),
+          home: home ?? const NavigationShell(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> scrollAndTap(
+    WidgetTester tester,
+    Finder target,
+    Finder scrollable,
+  ) async {
+    await tester.scrollUntilVisible(target, 200, scrollable: scrollable);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> seedSamplePortfolio() async {
+    final now = DateTime(2026, 12, 12, 10, 0);
+    await accountRepo.createAccount(
+      name: '招商银行',
+      category: AssetCategory.liquid,
+      iconKey: 'cmb',
+      accentColor: 0xFFE60012,
+      initialBalanceCents: 1845050,
+      initialDateKey: todayKey,
+      now: now,
+    );
+    await accountRepo.createAccount(
+      name: '微信',
+      category: AssetCategory.liquid,
+      iconKey: 'wechat',
+      accentColor: 0xFF07C160,
+      initialBalanceCents: 1023000,
+      initialDateKey: todayKey,
+      now: now.add(const Duration(minutes: 1)),
+    );
+    await accountRepo.createAccount(
+      name: '沪深300基金',
+      category: AssetCategory.investment,
+      iconKey: 'fund',
+      accentColor: 0xFF7C3AED,
+      initialBalanceCents: 1400000,
+      initialDateKey: todayKey,
+      now: now.add(const Duration(minutes: 2)),
+    );
+    await accountRepo.createAccount(
+      name: '招行信用卡',
+      category: AssetCategory.liability,
+      iconKey: 'credit_card',
+      accentColor: 0xFFE11D48,
+      initialBalanceCents: 252000,
+      initialDateKey: todayKey,
+      now: now.add(const Duration(minutes: 3)),
+    );
+  }
+
+  group('NavigationShell & AssetsHomeScreen', () {
+    testWidgets(
+      'AssetsHomeScreen renders Net Worth, Total Asset, Total Liability, grouped macro categories, and does NOT render any monthly delta pill under Net Worth',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        // 3-tab floating frosted capsule bottom bar
+        expect(
+          find.descendant(
+            of: find.byType(FrostedContainer),
+            matching: find.text('资产'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(FrostedContainer),
+            matching: find.text('图表'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(FrostedContainer),
+            matching: find.text('我的'),
+          ),
+          findsOneWidget,
+        );
+
+        // Hero Net Worth card: 18450.50 + 10230.00 + 14000.00 - 2520.00 = 40160.50
+        expect(find.text('净资产'), findsOneWidget);
+        expect(find.text('¥40,160.50'), findsOneWidget);
+        expect(find.text('总资产'), findsOneWidget);
+        expect(find.text('¥42,680.50'), findsOneWidget);
+        expect(find.text('负债'), findsNWidgets(2)); // summary label + section header
+        expect(find.text('¥2,520.00'), findsNWidgets(3)); // hero + section subtotal + row
+
+        // Macro category section headers and subtotals
+        expect(find.text('流动资金'), findsOneWidget);
+        expect(find.text('¥28,680.50'), findsOneWidget);
+        expect(find.text('投资理财'), findsOneWidget);
+        expect(find.text('¥14,000.00'), findsNWidgets(2)); // subtotal + row
+
+        // Accounts rendered
+        expect(find.text('招商银行'), findsOneWidget);
+        expect(find.text('微信'), findsOneWidget);
+        expect(find.text('沪深300基金'), findsOneWidget);
+        expect(find.text('招行信用卡'), findsOneWidget);
+
+        // Minimalism guard: NO monthly delta pill inside Net Worth card
+        final heroCard = find.byKey(const Key('net_worth_card'));
+        expect(heroCard, findsOneWidget);
+        expect(
+          find.descendant(of: heroCard, matching: find.textContaining('本月')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: heroCard, matching: find.textContaining('较上月')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: heroCard, matching: find.textContaining('%')),
+          findsNothing,
+        );
+
+        // Bottom padding >= 112px on scrollable list
+        final scrollView = tester.widget<ListView>(
+          find.byKey(const Key('assets_home_list')),
+        );
+        final resolvedPadding = scrollView.padding! as EdgeInsets;
+        expect(resolvedPadding.bottom, greaterThanOrEqualTo(112));
+
+        // Unmount before db.close()
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Tapping eye icon toggles all home amounts to ••••••',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        expect(find.text('¥40,160.50'), findsOneWidget);
+        expect(find.text(AmountText.maskedPlaceholder), findsNothing);
+
+        await tester.tap(find.byKey(const Key('eye_toggle_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('¥40,160.50'), findsNothing);
+        expect(find.text('¥42,680.50'), findsNothing);
+        expect(find.text('¥28,680.50'), findsNothing);
+        expect(find.text('¥18,450.50'), findsNothing);
+        expect(find.text(AmountText.maskedPlaceholder), findsAtLeastNWidgets(7));
+
+        // Toggle back to visible
+        await tester.tap(find.byKey(const Key('eye_toggle_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('¥40,160.50'), findsOneWidget);
+        expect(find.text(AmountText.maskedPlaceholder), findsNothing);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Tapping an account opens BalanceEditSheet without a trend chart, saving a new amount updates Home totals immediately and appends to recent edit logs',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        // Tap 招商银行 row
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(BalanceEditSheet), findsOneWidget);
+        expect(find.byType(FrostedContainer), findsAtLeastNWidgets(1));
+        // NO per-account trend chart in BalanceEditSheet
+        expect(
+          find.descendant(
+            of: find.byType(BalanceEditSheet),
+            matching: find.byType(LineChart),
+          ),
+          findsNothing,
+        );
+        expect(find.text('今天'), findsOneWidget);
+        expect(find.text('编辑账户'), findsOneWidget);
+
+        // Enter new balance and note
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '20000.50',
+        );
+        await tester.enterText(
+          find.byKey(const Key('balance_note_field')),
+          '发工资入账',
+        );
+        await tester.tap(find.byKey(const Key('balance_save_button')));
+        await tester.pumpAndSettle();
+
+        // Sheet dismissed and Home totals updated (+1550.00 -> net worth 41,710.50)
+        expect(find.byType(BalanceEditSheet), findsNothing);
+        expect(find.text('¥41,710.50'), findsOneWidget);
+        expect(find.text('¥44,230.50'), findsOneWidget);
+        expect(find.text('¥30,230.50'), findsOneWidget);
+
+        // Re-open sheet to verify edit log was appended
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('发工资入账'), findsOneWidget);
+        expect(find.textContaining('¥20,000.50'), findsAtLeastNWidgets(1));
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Archiving a non-zero account shows only "清零并归档" and "取消"; confirming zeroes balance and removes account from Home',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_archive_button')),
+          formScrollable,
+        );
+
+        // Dialog must show ONLY "清零并归档" and "取消"
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.text('清零并归档'), findsOneWidget);
+        expect(find.text('取消'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextButton),
+          ),
+          findsNWidgets(2),
+        );
+
+        await tester.tap(find.text('清零并归档'));
+        await tester.pumpAndSettle();
+
+        // Account removed from Home and totals recalculated (-18450.50 -> 21,710.00)
+        expect(find.byType(AccountFormScreen), findsNothing);
+        expect(find.byType(BalanceEditSheet), findsNothing);
+        expect(find.text('招商银行'), findsNothing);
+        expect(find.text('¥21,710.00'), findsOneWidget);
+
+        // Verify snapshot zeroed in DB
+        final allSnapshots = await snapshotRepo.getAllSnapshots();
+        final cmbAccounts = (await accountRepo.getAllAccounts())
+            .where((a) => a.name == '招商银行')
+            .toList();
+        expect(cmbAccounts.single.isArchived, isTrue);
+        final cmbZeroSnap = allSnapshots.firstWhere(
+          (s) => s.accountId == cmbAccounts.single.id && s.recordDate == todayKey,
+        );
+        expect(cmbZeroSnap.balanceCents, 0);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Changing category on an existing account displays recalculation warning dialog before saving',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+
+        // Change category from 流动资金 to 投资理财
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('category_selector')),
+            matching: find.text('投资理财'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_save_button')),
+          formScrollable,
+        );
+
+        expect(
+          find.text('修改账户大类将按新分类重新计算该账户的历史结构占比与净资产，是否继续？'),
+          findsOneWidget,
+        );
+
+        // Confirm category change
+        await tester.tap(find.text('继续保存'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsNothing);
+
+        // 流动资金 drops to 微信 10,230.00; 投资理财 rises to 32,450.50
+        expect(find.text('¥10,230.00'), findsNWidgets(2)); // subtotal + row
+        expect(find.text('¥32,450.50'), findsOneWidget); // investment subtotal
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Adding a new account via + button creates account with initial snapshot and updates Home',
+      (WidgetTester tester) async {
+        await pumpShell(tester);
+
+        expect(find.text('暂无活跃账户'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('add_account_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('account_name_field')),
+          '我的支付宝',
+        );
+        await tester.enterText(
+          find.byKey(const Key('account_initial_balance_field')),
+          '1234.56',
+        );
+        await tester.tap(find.text('支付宝'));
+        await tester.pumpAndSettle();
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_save_button')),
+          formScrollable,
+        );
+
+        expect(find.byType(AccountFormScreen), findsNothing);
+        expect(find.text('我的支付宝'), findsOneWidget);
+        expect(find.text('¥1,234.56'), findsNWidgets(4));
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Hard deleting an account shows destructive warning dialog and deletes snapshots',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        final homeScrollable = find
+            .descendant(
+              of: find.byKey(const Key('assets_home_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(tester, find.text('招行信用卡'), homeScrollable);
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_delete_button')),
+          formScrollable,
+        );
+
+        expect(find.text('永久删除账户'), findsOneWidget);
+        expect(find.textContaining('不可恢复'), findsOneWidget);
+
+        await tester.tap(find.text('确认删除'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsNothing);
+        expect(find.byType(BalanceEditSheet), findsNothing);
+        expect(find.text('招行信用卡'), findsNothing);
+        // Net worth rises by 2520.00 -> 42,680.50
+        expect(find.text('¥42,680.50'), findsNWidgets(2)); // netWorth + totalAsset
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'NavigationShell switches between 资产, 图表, 我的 tabs and supports custom pages',
+      (WidgetTester tester) async {
+        await pumpShell(
+          tester,
+          home: const NavigationShell(
+            analyticsPage: Scaffold(body: Center(child: Text('自定义图表页'))),
+            settingsPage: Scaffold(body: Center(child: Text('自定义设置页'))),
+          ),
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(FrostedContainer),
+            matching: find.text('图表'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('自定义图表页'), findsOneWidget);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(FrostedContainer),
+            matching: find.text('我的'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('自定义设置页'), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'BalanceEditSheet date picker is capped at todayKey and allows historical backfill without overwriting today',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('balance_date_chip')));
+        await tester.pumpAndSettle();
+
+        final picker = tester.widget<CalendarDatePicker>(
+          find.byType(CalendarDatePicker),
+        );
+        expect(picker.lastDate, DateTime(2026, 12, 12));
+
+        // Select day 10 (2026-12-10)
+        await tester.tap(find.text('10'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('2026-12-10'), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '15000.00',
+        );
+        await tester.tap(find.byKey(const Key('balance_save_button')));
+        await tester.pumpAndSettle();
+
+        // Today (2026-12-12) balance remains 18,450.50 on Home
+        expect(find.text('¥18,450.50'), findsOneWidget);
+
+        final snapshots = await snapshotRepo.getAllSnapshots();
+        final cmb = (await accountRepo.getAllAccounts())
+            .firstWhere((a) => a.name == '招商银行');
+        final backfill = snapshots.firstWhere(
+          (s) => s.accountId == cmb.id && s.recordDate == '2026-12-10',
+        );
+        final todaySnap = snapshots.firstWhere(
+          (s) => s.accountId == cmb.id && s.recordDate == todayKey,
+        );
+        expect(backfill.balanceCents, 1500000);
+        expect(todaySnap.balanceCents, 1845050);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+  });
+}
