@@ -35,4 +35,5 @@
 - **永远不要**把 `*.jks`、`key.properties` 提交进 git；提交前确认 gitignore 生效。
 - 用户从旧 debug 签名版本升级到固定签名 v1.1.0 需**一次性**卸载重装（先在旧版导出 .json 备份，装新版后导入）；v1.1.0 之后的版本可直接覆盖升级。
 - iOS 仍为未签名 IPA（`build-ios-unsigned` job），本次未改动；如将来做 iOS 正式签名/TestFlight，另行记录。
-- 验证 APK 签名方法：`keytool -printcert -jarfile <apk>`，SHA256 应与上方指纹一致。
+- 验证 APK 签名方法：`apksigner verify --print-certs <apk>`（本机 `E:\Android\Sdk\build-tools\36.0.0\apksigner.bat`），SHA-256 应与上方指纹一致。**注意**：APK 仅含 v2/v3 签名，`keytool -printcert -jarfile` 会报 "Not a signed jar file"，不可用。
+- 重出的 v1.1.0 已验证：arm64 APK Signer SHA-256 = `38f02bd2…7a84`，与 keystore 一致；CI 三个 job（Android 8m52s / iOS 5m20s / release 34s）全部通过。
