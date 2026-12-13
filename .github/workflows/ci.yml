@@ -6,6 +6,7 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   analyze-test-build:
@@ -38,27 +39,78 @@ jobs:
       - name: Run tests
         run: flutter test
 
-      - name: Build Android release APK
-        run: flutter build apk --release
+      - name: Build Android release APKs (arm64 + universal)
+        run: |
+          flutter build apk --release --split-per-abi
+          flutter build apk --release
+          mkdir -p build/artifacts
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk build/artifacts/ClearAsset-android-arm64.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/artifacts/ClearAsset-android-universal.apk
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: clearasset-android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: clearasset-android-apks
+          path: build/artifacts/
+          retention-days: 30
+
+  build-ios-unsigned:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run code generation
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Build iOS unsigned app bundle
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/ipa_staging/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa_staging/Payload/
+          (cd build/ipa_staging && zip -r -9 ../ClearAsset-ios-unsigned.ipa Payload)
+
+      - name: Upload iOS unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clearasset-ios-ipa
+          path: build/ClearAsset-ios-unsigned.ipa
           retention-days: 30
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: analyze-test-build
+    needs: [analyze-test-build, build-ios-unsigned]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Android APK artifact
+      - name: Checkout repository with tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Android APK artifacts
         uses: actions/download-artifact@v4
         with:
-          name: clearasset-android-apk
+          name: clearasset-android-apks
+          path: artifacts
+
+      - name: Download iOS IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: clearasset-ios-ipa
           path: artifacts
 
       - name: Publish GitHub Release
@@ -66,9 +118,69 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.ref_name }}"
-          APK_FILE="artifacts/ClearAsset-${TAG}-android.apk"
-          mv artifacts/app-release.apk "$APK_FILE"
-          gh release create "$TAG" "$APK_FILE" \
+          export TAG
+          ARM64_APK="artifacts/ClearAsset-${TAG}-android-arm64.apk"
+          UNIV_APK="artifacts/ClearAsset-${TAG}-android-universal.apk"
+          IOS_IPA="artifacts/ClearAsset-${TAG}-ios-unsigned.ipa"
+          mv artifacts/ClearAsset-android-arm64.apk "$ARM64_APK"
+          mv artifacts/ClearAsset-android-universal.apk "$UNIV_APK"
+          mv artifacts/ClearAsset-ios-unsigned.ipa "$IOS_IPA"
+
+          python3 - <<'PYEOF'
+          import os
+          import subprocess
+
+          tag = os.environ["TAG"]
+          prev = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+              capture_output=True,
+              text=True,
+          ).stdout.strip()
+          log_args = (
+              ["git", "log", "--pretty=format:- %s (%h)", f"{prev}..{tag}"]
+              if prev
+              else ["git", "log", "--pretty=format:- %s (%h)", "-n", "25", tag]
+          )
+          commits = subprocess.run(log_args, capture_output=True, text=True).stdout.strip()
+          if not commits:
+              commits = "- 常规维护与构建更新"
+
+          notes = f"""## 净界 ClearAsset {tag}
+
+          **不记繁琐流水，只看真实身价。** 纯本地离线、开源的个人资产快照与发薪周期消费推算工具（Android / iOS）。
+
+          ---
+
+          ### 📥 安装包选择指南
+
+          | 文件名 | 适用设备 | 说明 |
+          | :--- | :--- | :--- |
+          | `ClearAsset-{tag}-android-arm64.apk` | **绝大多数现代安卓手机（推荐）** | 体积精简（约 20MB），适合主流 64 位 Android 设备 |
+          | `ClearAsset-{tag}-android-universal.apk` | 老旧或特殊架构安卓设备 | 全架构兼容包（约 61MB），仅在 `arm64` 无法安装时选用 |
+          | `ClearAsset-{tag}-ios-unsigned.ipa` | **iPhone（需自签安装）** | ⚠️ **未签名包**：无 App Store 签名，请使用 AltStore / SideStore / Sideloadly / 爱思助手 / TrollStore 自签后安装 |
+
+          ---
+
+          ### ✨ 核心亮点
+          - **自然日余额快照**：按账户逐个手动更新，同日多次调整自动合并为当日最终快照，天然免疫“左手倒右手”。
+          - **三大语义资产分类**：流动资金（微信/支付宝/银行卡/现金）、投资理财（基金/股票）、负债（信用卡/花呗/借款），全整数“分”精确计算。
+          - **多周期图表 & 月度总结**：交互折线走势、大类占比环形图、按月结构演进与账户变动榜。
+          - **发薪周期 · 真实消费推算**：支持固定发薪日/月末发薪 + 遇周末提前至周五规则，通过确认大笔入账自动反推真实消费。
+          - **隐私与数据自主**：100% 本地 SQLite 离线存储，支持浅/深双主题、红绿涨跌切换、指纹/面容锁、切后台毛玻璃遮罩，以及 JSON 备份恢复与 CSV 导出。
+
+          > 💡 **升级前建议**：覆盖安装一般会保留本地数据，但更换测试签名或卸载重装前请务必先在 **「我的 → 导出完整备份 (.json)」** 留存一份备份。
+
+          ---
+
+          ### 📋 本次变更记录
+          {commits}
+          """
+
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(line[10:] if line.startswith("          ") else line for line in notes.splitlines()) + "\n")
+          PYEOF
+
+          gh release create "$TAG" "$ARM64_APK" "$UNIV_APK" "$IOS_IPA" \
             --repo "${{ github.repository }}" \
             --title "净界 ClearAsset ${TAG}" \
-            --generate-notes
+            --notes-file release_notes.md

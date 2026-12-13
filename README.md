@@ -66,12 +66,16 @@
 ## 📥 立即下载与安装
 
 ### Android 用户（推荐直接下载 APK）
-1. 前往 [**Releases 最新发布页**](https://github.com/AlterDarkaling/clear-asset/releases/latest) 下载最新的 `.apk` 安装包（如 `ClearAsset-v1.0.0-android.apk`）。
-2. 在手机上打开该 `.apk` 文件安装即可（首次安装若系统提示“未知来源应用”，按引导允许安装即可）。
-3. 也可以随时在 [**Actions 构建页**](https://github.com/AlterDarkaling/clear-asset/actions/workflows/ci.yml) 的最新一次绿色通过记录底部下载 `clearasset-android-apk` 体验最新开发版。
+1. 前往 [**Releases 最新发布页**](https://github.com/AlterDarkaling/clear-asset/releases/latest) 下载对应安装包：
+   - **`ClearAsset-v*-android-arm64.apk`**（**推荐**，约 20 MB，适用于绝大多数现代 64 位安卓手机）
+   - **`ClearAsset-v*-android-universal.apk`**（全架构通用版，仅在上面版本无法安装时使用）
+2. 在手机上打开 `.apk` 文件安装即可（首次安装若系统提示“未知来源应用”，按引导允许安装即可）。
+3. 也可以在 [**Actions 构建页**](https://github.com/AlterDarkaling/clear-asset/actions/workflows/ci.yml) 的最新通过记录底部下载 `clearasset-android-apks` 体验开发版。
 
-### iOS 用户
-- 本项目使用同一套 Flutter 代码支持 iOS 与 Face ID 面容解锁。由于未上架付费开发者账号的 App Store，暂不直接分发公开 `.ipa`，你可以在 macOS 上克隆本仓库后通过 Xcode 一键安装到自己的 iPhone（详见文末[参与开发](#-参与开发)）。
+### iOS 用户（自签安装未签名 `.ipa`）
+1. 在 [**Releases 最新发布页**](https://github.com/AlterDarkaling/clear-asset/releases/latest) 下载 **`ClearAsset-v*-ios-unsigned.ipa`**。
+2. 由于本项目未上架付费开发者账号的 App Store，Release 中提供的是**未签名 `.ipa`**，无法在 iPhone 上直接点开安装；请使用 **AltStore / SideStore / Sideloadly / 爱思助手**（用你自己的 Apple ID 签名）或 **TrollStore** 导入安装到手机。
+3. 如果你有 Mac 电脑，也可以直接克隆仓库用 Xcode 编译运行（支持 Face ID 面容解锁，详见文末[参与开发](#-参与开发)）。
 
 ---
 
@@ -132,7 +136,7 @@
 <details>
 <summary><b>5. 目前支持外币多币种吗？</b></summary>
 
-v1.0.0 专注把单币种（人民币 `¥`）体验打磨到最稳、最准，暂未内置多币种实时汇率换算。
+v1.0 专注把单币种（人民币 `¥`）体验打磨到最稳、最准，暂未内置多币种实时汇率换算。
 </details>
 
 ---
