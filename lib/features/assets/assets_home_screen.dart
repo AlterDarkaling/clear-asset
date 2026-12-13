@@ -4,6 +4,7 @@ import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/features/assets/account_category_picker_screen.dart';
 import 'package:clear_asset/features/assets/account_form_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:clear_asset/features/assets/balance_edit_sheet.dart';
@@ -110,7 +111,7 @@ class AssetsHomeScreen extends ConsumerWidget {
   Future<void> _openAddAccount(BuildContext context) async {
     await Navigator.of(context).push<AccountFormResult>(
       MaterialPageRoute<AccountFormResult>(
-        builder: (_) => const AccountFormScreen(),
+        builder: (_) => const AccountCategoryPickerScreen(),
       ),
     );
   }

@@ -49,3 +49,5 @@ app.*.map.json
 
 # Local agent brainstorming scratch
 .superpowers/
+
+/android/build/

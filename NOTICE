@@ -18,3 +18,14 @@ financial institutions or payment platforms.
 If you are a trademark holder and have concerns regarding the representation
 of your mark in this repository, please open an issue or submit a pull request
 and we will promptly update or remove the asset.
+
+Third-Party Open-Source Vector Icon Collections
+----------------------------------------------
+Some brand marks bundled under `assets/icons/brands/` are sourced from
+open-source vector icon repositories:
+- Simple Icons (`simple-icons/simple-icons`), licensed under CC0-1.0 Universal.
+- Chinese Bank Vector Icons (`cellier/bank-icon-cn`), used strictly for local
+  bank account identification.
+- Payment Logos (`datatrans/payment-logos`), licensed under CC-BY-SA-4.0
+  (specifically `unionpay.svg`).
+

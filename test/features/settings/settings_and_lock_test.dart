@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:clear_asset/app/app.dart';
 import 'package:clear_asset/app/navigation_shell.dart';
@@ -15,6 +17,8 @@ import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:clear_asset/features/settings/archived_accounts_screen.dart';
+import 'package:clear_asset/features/settings/external_import_guide_screen.dart';
+import 'package:clear_asset/features/settings/import_wizard_screen.dart';
 import 'package:clear_asset/features/settings/privacy_lock_gate.dart';
 import 'package:clear_asset/features/settings/settings_providers.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -48,22 +52,39 @@ class _FakeBackupFilePort implements BackupFilePort {
   String? lastExportedFileName;
   String? lastExportedContent;
   String? lastExportedMimeType;
-  String? nextPickedJson;
+  bool lastSavedLocally = false;
+  bool lastShared = false;
+  PickedFileData? nextPickedFile;
 
   @override
-  Future<void> exportFile({
+  Future<bool> saveFileLocally({
     required String fileName,
-    required String content,
+    required Uint8List bytes,
+    required String mimeType,
+    String? dialogTitle,
+  }) async {
+    lastSavedLocally = true;
+    lastExportedFileName = fileName;
+    lastExportedContent = utf8.decode(bytes);
+    lastExportedMimeType = mimeType;
+    return true;
+  }
+
+  @override
+  Future<void> shareFile({
+    required String fileName,
+    required Uint8List bytes,
     required String mimeType,
     String? subject,
   }) async {
+    lastShared = true;
     lastExportedFileName = fileName;
-    lastExportedContent = content;
+    lastExportedContent = utf8.decode(bytes);
     lastExportedMimeType = mimeType;
   }
 
   @override
-  Future<String?> pickJsonContent() async => nextPickedJson;
+  Future<PickedFileData?> pickFile({String? dialogTitle}) async => nextPickedFile;
 }
 
 void main() {
@@ -451,17 +472,24 @@ void main() {
       expect(paydayCfg?.paydayEnabled, isTrue);
       expect(paydayCfg?.defaultSalaryCents, 1200000);
 
-      // Export CSV
+      // Export CSV via SAF local save sheet
       await scrollAndTap(
         tester,
         find.byKey(const Key('export_csv_tile')),
         scrollable: settingsScrollable,
       );
+      expect(find.byKey(const Key('export_save_local_tile')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('export_save_local_tile')));
+      await tester.pumpAndSettle();
+      expect(fakeBackupPort.lastSavedLocally, isTrue);
       expect(fakeBackupPort.lastExportedFileName, endsWith('.csv'));
       expect(fakeBackupPort.lastExportedContent, contains('招商银行'));
 
       // Invalid JSON restore shows graceful SnackBar
-      fakeBackupPort.nextPickedJson = '{"schemaVersion": 999}';
+      fakeBackupPort.nextPickedFile = PickedFileData(
+        fileName: 'bad.json',
+        bytes: Uint8List.fromList(utf8.encode('{"schemaVersion": 999}')),
+      );
       await scrollAndTap(
         tester,
         find.byKey(const Key('restore_json_tile')),
@@ -471,7 +499,10 @@ void main() {
 
       // Valid JSON restore shows BackupSummary dialog and restores
       final validJson = await tester.runAsync(() => backupRepo.exportJson());
-      fakeBackupPort.nextPickedJson = validJson;
+      fakeBackupPort.nextPickedFile = PickedFileData(
+        fileName: 'clearasset-backup.json',
+        bytes: Uint8List.fromList(utf8.encode(validJson!)),
+      );
       await scrollAndTap(
         tester,
         find.byKey(const Key('restore_json_tile')),
@@ -481,6 +512,48 @@ void main() {
       await tester.tap(find.byKey(const Key('confirm_restore_button')));
       await tester.pumpAndSettle();
       expect(find.textContaining('恢复成功'), findsOneWidget);
+
+      // External import guide opens cleanly
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('external_import_guide_tile')),
+        scrollable: settingsScrollable,
+      );
+      expect(find.byType(ExternalImportGuideScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // Import wizard opens, previews CSV snapshots, and commits to DB
+      fakeBackupPort.nextPickedFile = PickedFileData(
+        fileName: 'custom_balances.csv',
+        bytes: Uint8List.fromList(
+          utf8.encode('日期,微信零钱\n2026-12-10,500.00\n2026-12-11,650.00'),
+        ),
+      );
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('import_tabular_tile')),
+        scrollable: settingsScrollable,
+      );
+      expect(find.byType(ImportWizardScreen), findsOneWidget);
+      await tester.tap(find.byKey(const Key('pick_tabular_file_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('微信零钱'), findsOneWidget);
+
+      final wizardScrollable = find
+          .descendant(
+            of: find.byKey(const Key('import_wizard_list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('confirm_tabular_import_button')),
+        scrollable: wizardScrollable,
+      );
+      expect(find.byType(ImportWizardScreen), findsNothing);
+      final accountsAfterImport = await tester.runAsync(accountRepo.getAllAccounts);
+      expect(accountsAfterImport?.any((a) => a.name == '微信零钱'), isTrue);
 
       await cleanupTreeAndDb(tester);
     },

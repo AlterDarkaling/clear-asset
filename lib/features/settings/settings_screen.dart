@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
@@ -8,6 +11,8 @@ import 'package:clear_asset/domain/models/valuation_models.dart';
 import 'package:clear_asset/features/analytics/analytics_providers.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:clear_asset/features/settings/archived_accounts_screen.dart';
+import 'package:clear_asset/features/settings/external_import_guide_screen.dart';
+import 'package:clear_asset/features/settings/import_wizard_screen.dart';
 import 'package:clear_asset/features/settings/settings_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,7 +26,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const String _appVersion = '1.0.1';
+  static const String _appVersion = '1.1.0';
   bool _busyBackup = false;
 
   void _showSnackBar(String message) {
@@ -62,21 +67,47 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _updatePrefs(prefs.copyWith(biometricLockEnabled: enabled));
   }
 
-  Future<void> _exportJson() async {
+  Future<void> _exportPayload({
+    required String sheetTitle,
+    required String fileName,
+    required String content,
+    required String mimeType,
+    required String subject,
+  }) async {
     if (_busyBackup) return;
+    final destination = await showModalBottomSheet<_ExportDestination>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _ExportActionSheet(title: sheetTitle),
+    );
+    if (destination == null || !mounted) return;
+
     setState(() => _busyBackup = true);
     try {
-      final todayKey = ref.read(todayKeyProvider);
-      final json = await ref.read(backupRepositoryProvider).exportJson();
-      await ref.read(backupPortProvider).exportFile(
-            fileName: 'clearasset-backup-$todayKey.json',
-            content: json,
-            mimeType: 'application/json',
-            subject: '净界 ClearAsset 完整备份',
+      final bytes = Uint8List.fromList(utf8.encode(content));
+      final port = ref.read(backupPortProvider);
+      switch (destination) {
+        case _ExportDestination.saveLocally:
+          final saved = await port.saveFileLocally(
+            fileName: fileName,
+            bytes: bytes,
+            mimeType: mimeType,
+            dialogTitle: '选择保存位置',
           );
-      _showSnackBar('已导出完整 JSON 备份');
+          if (saved) {
+            _showSnackBar('已保存到本地文件：$fileName');
+          }
+        case _ExportDestination.share:
+          await port.shareFile(
+            fileName: fileName,
+            bytes: bytes,
+            mimeType: mimeType,
+            subject: subject,
+          );
+          _showSnackBar('已调起系统分享');
+      }
     } on Object catch (error) {
-      _showSnackBar('导出备份失败：$error');
+      _showSnackBar('导出失败：$error');
     } finally {
       if (mounted) {
         setState(() => _busyBackup = false);
@@ -84,15 +115,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _exportJson() async {
+    if (_busyBackup) return;
+    setState(() => _busyBackup = true);
+    final String json;
+    final String todayKey;
+    try {
+      todayKey = ref.read(todayKeyProvider);
+      json = await ref.read(backupRepositoryProvider).exportJson();
+    } on Object catch (error) {
+      _showSnackBar('导出备份失败：$error');
+      return;
+    } finally {
+      if (mounted) {
+        setState(() => _busyBackup = false);
+      }
+    }
+    if (!mounted) return;
+    await _exportPayload(
+      sheetTitle: '导出完整备份 (.json)',
+      fileName: 'clearasset-backup-$todayKey.json',
+      content: json,
+      mimeType: 'application/json',
+      subject: '净界 ClearAsset 完整备份',
+    );
+  }
+
   Future<void> _restoreJson() async {
     if (_busyBackup) return;
     setState(() => _busyBackup = true);
 
-    final String? rawJson;
+    final String rawJson;
     final BackupSummary summary;
     try {
-      rawJson = await ref.read(backupPortProvider).pickJsonContent();
-      if (rawJson == null || !mounted) return;
+      final picked = await ref.read(backupPortProvider).pickFile(
+            dialogTitle: '选择净界 ClearAsset 备份文件 (.json)',
+          );
+      if (picked == null || !mounted) return;
+      final extLower = picked.fileName.toLowerCase();
+      if (extLower.isNotEmpty &&
+          extLower.contains('.') &&
+          !extLower.endsWith('.json')) {
+        _showSnackBar('请选择 .json 格式的净界完整备份文件');
+        return;
+      }
+      var rawBytes = picked.bytes;
+      if (rawBytes.length >= 3 &&
+          rawBytes[0] == 0xEF &&
+          rawBytes[1] == 0xBB &&
+          rawBytes[2] == 0xBF) {
+        rawBytes = rawBytes.sublist(3);
+      }
+      try {
+        rawJson = utf8.decode(rawBytes);
+      } on FormatException {
+        _showSnackBar('所选文件编码无效，不是有效的净界 .json 备份文件');
+        return;
+      }
       summary = await ref.read(backupRepositoryProvider).validateJson(rawJson);
     } on BackupValidationException catch (e) {
       _showSnackBar('备份文件校验失败：${e.message}');
@@ -132,25 +211,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _exportCsv() async {
     if (_busyBackup) return;
     setState(() => _busyBackup = true);
+    final String csv;
+    final String todayKey;
     try {
-      final todayKey = ref.read(todayKeyProvider);
-      final csv = await ref
+      todayKey = ref.read(todayKeyProvider);
+      csv = await ref
           .read(backupRepositoryProvider)
           .exportDailyCsv(todayKey: todayKey);
-      await ref.read(backupPortProvider).exportFile(
-            fileName: 'clearasset-daily-$todayKey.csv',
-            content: csv,
-            mimeType: 'text/csv',
-            subject: '净界 ClearAsset 每日资产明细',
-          );
-      _showSnackBar('已导出每日资产 CSV 表格');
     } on Object catch (error) {
       _showSnackBar('导出表格失败：$error');
+      return;
     } finally {
       if (mounted) {
         setState(() => _busyBackup = false);
       }
     }
+    if (!mounted) return;
+    await _exportPayload(
+      sheetTitle: '导出每日资产表格 (.csv)',
+      fileName: 'clearasset-daily-$todayKey.csv',
+      content: csv,
+      mimeType: 'text/csv',
+      subject: '净界 ClearAsset 每日资产明细',
+    );
   }
 
   Future<void> _openPaydaySettings(PaydayConfig config) async {
@@ -189,7 +272,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SizedBox(height: 4),
               Text(
                 '本应用中包含的所有银行、支付平台及金融机构名称、商标与品牌图标（如微信支付、支付宝、各大商业银行等）均归其各自商标所有者所有。'
-                '此类标识仅用于在用户本地设备中识别个人账户，净界（ClearAsset）与上述任何金融机构不存在隶属、赞助或官方合作关系。',
+                '此类标识仅用于在用户本地设备中识别个人账户，净界（ClearAsset）与上述任何金融机构不存在隶属、赞助或官方合作关系。'
+                '\n\n部分开源矢量图标素材参考自 Simple Icons（CC0-1.0）、cellier/bank-icon-cn 与 datatrans/payment-logos（CC-BY-SA-4.0）。',
               ),
             ],
           ),
@@ -403,6 +487,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   subtitle: const Text('按自然日平铺结转明细，兼容 Excel 与 Numbers'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _busyBackup ? null : _exportCsv,
+                ),
+                Divider(height: 1, color: semantic.cardBorder),
+                ListTile(
+                  key: const Key('import_tabular_tile'),
+                  leading: const Icon(Icons.file_download_outlined),
+                  title: const Text('导入表格 / 外部账单 (.csv / .xlsx)'),
+                  subtitle: const Text('支持净界 CSV、余额表、银行流水及微信/支付宝/钱迹倒推'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _busyBackup
+                      ? null
+                      : () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const ImportWizardScreen(),
+                            ),
+                          );
+                        },
+                ),
+                Divider(height: 1, color: semantic.cardBorder),
+                ListTile(
+                  key: const Key('external_import_guide_tile'),
+                  leading: const Icon(Icons.menu_book_outlined),
+                  title: const Text('外部软件适配与导入说明'),
+                  subtitle: const Text('微信、支付宝、钱迹导出指引及单日分隔与文件选择说明'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ExternalImportGuideScreen(),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
@@ -761,6 +877,80 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+enum _ExportDestination { saveLocally, share }
+
+class _ExportActionSheet extends StatelessWidget {
+  const _ExportActionSheet({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    return Material(
+      color: semantic.cardBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          20 + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            title,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ListTile(
+            key: const Key('export_save_local_tile'),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            leading: const Icon(Icons.folder_outlined),
+            title: const Text('保存到手机文件（推荐）'),
+            subtitle: const Text('直接存进“下载 / 文档”目录，恢复时可在文件管理中直接找到'),
+            onTap: () => Navigator.of(context).pop(_ExportDestination.saveLocally),
+          ),
+          Divider(height: 1, color: semantic.cardBorder),
+          ListTile(
+            key: const Key('export_share_tile'),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            leading: const Icon(Icons.ios_share_rounded),
+            title: const Text('通过系统分享发送'),
+            subtitle: const Text('发送到微信、隔空投送或其它 App'),
+            onTap: () => Navigator.of(context).pop(_ExportDestination.share),
+          ),
+        ],
+      ),
       ),
     );
   }

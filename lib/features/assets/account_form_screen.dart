@@ -3,6 +3,7 @@ import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
+import 'package:clear_asset/features/assets/account_category_picker_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,10 +22,12 @@ class AccountFormScreen extends ConsumerStatefulWidget {
     super.key,
     this.existingAccount,
     this.currentBalanceCents = 0,
+    this.initialTemplate,
   });
 
   final AccountRow? existingAccount;
   final int currentBalanceCents;
+  final PickedAccountTemplate? initialTemplate;
 
   @override
   ConsumerState<AccountFormScreen> createState() => _AccountFormScreenState();
@@ -36,6 +39,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   late AssetCategory _selectedCategory;
   late String _selectedIconKey;
   late int _selectedAccentColor;
+  String? _lastAutoFilledName;
+  bool _userChangedCategory = false;
   String? _nameError;
   String? _balanceError;
   bool _submitting = false;
@@ -46,15 +51,28 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   void initState() {
     super.initState();
     final existing = widget.existingAccount;
-    _nameController = TextEditingController(text: existing?.name ?? '');
+    final template = widget.initialTemplate;
+    if (existing != null) {
+      _nameController = TextEditingController(text: existing.name);
+      _selectedCategory = AssetCategory.fromStorage(existing.category);
+      _selectedIconKey = existing.iconKey;
+      _selectedAccentColor = existing.accentColor;
+    } else if (template != null) {
+      _nameController = TextEditingController(text: template.suggestedName);
+      _selectedCategory = template.category;
+      _selectedIconKey = template.preset.iconKey;
+      _selectedAccentColor = template.preset.defaultAccentColor;
+      _lastAutoFilledName = template.suggestedName;
+    } else {
+      final fallbackPreset =
+          AccountIconRegistry.findByKey('wechat') ??
+          AccountIconRegistry.presets.first;
+      _nameController = TextEditingController();
+      _selectedCategory = AssetCategory.liquid;
+      _selectedIconKey = fallbackPreset.iconKey;
+      _selectedAccentColor = fallbackPreset.defaultAccentColor;
+    }
     _initialBalanceController = TextEditingController();
-    _selectedCategory = existing != null
-        ? AssetCategory.fromStorage(existing.category)
-        : AssetCategory.liquid;
-    _selectedIconKey =
-        existing?.iconKey ?? AccountIconRegistry.presets.first.iconKey;
-    _selectedAccentColor = existing?.accentColor ??
-        AccountIconRegistry.presets.first.defaultAccentColor;
   }
 
   @override
@@ -268,11 +286,41 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     }
   }
 
+  Future<void> _pickIconAndCategory() async {
+    final picked = await Navigator.of(context).push<PickedAccountTemplate>(
+      MaterialPageRoute<PickedAccountTemplate>(
+        builder: (_) => const AccountCategoryPickerScreen(pickOnly: true),
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() {
+      _selectedIconKey = picked.preset.iconKey;
+      _selectedAccentColor = picked.preset.defaultAccentColor;
+
+      final currentName = _nameController.text.trim();
+      final shouldAutofill = currentName.isEmpty ||
+          (_lastAutoFilledName != null && currentName == _lastAutoFilledName);
+      if (shouldAutofill) {
+        _nameController.text = picked.suggestedName;
+        _nameController.selection = TextSelection.collapsed(
+          offset: picked.suggestedName.length,
+        );
+        _lastAutoFilledName = picked.suggestedName;
+        _nameError = null;
+      }
+
+      if (!_isEditing && !_userChangedCategory) {
+        _selectedCategory = picked.category;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
-    final groupedIcons = AccountIconRegistry.groupedPresets;
+    final selectedPreset = AccountIconRegistry.findByKey(_selectedIconKey);
 
     return Scaffold(
       appBar: AppBar(
@@ -282,6 +330,75 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
         key: const Key('account_form_list'),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
         children: [
+          Text(
+            '账户图标',
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Material(
+            color: semantic.cardBackground,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: semantic.cardBorder, width: 1),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const Key('change_icon_button'),
+              onTap: _pickIconAndCategory,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    AccountIcon(
+                      iconKey: _selectedIconKey,
+                      fallbackName: _nameController.text.isNotEmpty
+                          ? _nameController.text
+                          : (selectedPreset?.label ?? '?'),
+                      accentColor: _selectedAccentColor,
+                      size: 42,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            selectedPreset?.label ?? '自定义图标',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '点击切换平台或银行图标（未手动改名时自动填充）',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '更换',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
           TextField(
             key: const Key('account_name_field'),
             controller: _nameController,
@@ -320,7 +437,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
             selected: <AssetCategory>{_selectedCategory},
             onSelectionChanged: (selection) {
               if (selection.isNotEmpty) {
-                setState(() => _selectedCategory = selection.first);
+                setState(() {
+                  _selectedCategory = selection.first;
+                  _userChangedCategory = true;
+                });
               }
             },
           ),
@@ -347,52 +467,6 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
               },
             ),
           ],
-          const SizedBox(height: 20),
-          Text(
-            '选择图标',
-            style: theme.textTheme.labelMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: semantic.cardBackground,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: semantic.cardBorder, width: 1),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final entry in groupedIcons.entries) ...[
-                  Text(
-                    entry.key,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      for (final preset in entry.value)
-                        _IconPickerTile(
-                          preset: preset,
-                          selected: preset.iconKey == _selectedIconKey,
-                          onTap: () => setState(() {
-                            _selectedIconKey = preset.iconKey;
-                            _selectedAccentColor = preset.defaultAccentColor;
-                          }),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                ],
-              ],
-            ),
-          ),
           const SizedBox(height: 24),
           FilledButton(
             key: const Key('account_save_button'),
@@ -430,61 +504,6 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _IconPickerTile extends StatelessWidget {
-  const _IconPickerTile({
-    required this.preset,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final AccountIconPreset preset;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Container(
-        width: 66,
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          color: selected
-              ? theme.colorScheme.primary.withValues(alpha: 0.10)
-              : Colors.transparent,
-          border: Border.all(
-            color: selected
-                ? theme.colorScheme.primary
-                : Colors.transparent,
-            width: 1.5,
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AccountIcon(
-              iconKey: preset.iconKey,
-              fallbackName: preset.label,
-              accentColor: preset.defaultAccentColor,
-              size: 34,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              preset.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
-            ),
-          ],
-        ),
       ),
     );
   }

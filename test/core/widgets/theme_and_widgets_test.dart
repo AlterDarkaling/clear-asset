@@ -207,8 +207,8 @@ void main() {
   });
 
   group('AccountIcon & AccountIconRegistry', () {
-    test('registry exposes all 26 required preset icons', () {
-      const expectedKeys = <String>[
+    test('registry preserves all 26 legacy keys and organizes 49 total presets', () {
+      const expectedLegacyKeys = <String>[
         'wechat',
         'alipay',
         'icbc',
@@ -239,8 +239,35 @@ void main() {
 
       final actualKeys =
           AccountIconRegistry.presets.map((p) => p.iconKey).toList();
-      expect(actualKeys, containsAll(expectedKeys));
-      expect(actualKeys.length, 26);
+      expect(actualKeys, containsAll(expectedLegacyKeys));
+      expect(actualKeys.length, 49);
+      expect(AccountIconRegistry.bankPresets.length, 17);
+      expect(
+        AccountIconRegistry.topLevelPresetsFor(AssetCategory.liquid)
+            .any((p) => p.isBank),
+        isFalse,
+      );
+      expect(
+        AccountIconRegistry.topLevelPresetsFor(AssetCategory.investment)
+            .any((p) => p.isBank),
+        isFalse,
+      );
+      expect(
+        AccountIconRegistry.inferPresetForName('招商银行').iconKey,
+        'cmb',
+      );
+      expect(
+        AccountIconRegistry.inferPresetForName('余额宝').iconKey,
+        'yuebao',
+      );
+      expect(
+        AccountIconRegistry.inferPresetForName('花呗').iconKey,
+        'huabei',
+      );
+      expect(
+        AccountIconRegistry.inferPresetForName('沪深300基金').iconKey,
+        'fund',
+      );
 
       for (final preset in AccountIconRegistry.presets) {
         expect(preset.label.isNotEmpty, isTrue);
@@ -249,7 +276,7 @@ void main() {
       }
     });
 
-    testWidgets('renders bundled SVG for known iconKeys in Light & Dark modes', (
+    testWidgets('renders bundled SVG for all presets in Light & Dark modes', (
       WidgetTester tester,
     ) async {
       await tester.pumpWidget(
@@ -271,7 +298,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(SvgPicture), findsNWidgets(26));
+      expect(
+        find.byType(SvgPicture),
+        findsNWidgets(AccountIconRegistry.presets.length),
+      );
       expect(tester.takeException(), isNull);
     });
 

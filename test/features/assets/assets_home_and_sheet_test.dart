@@ -7,6 +7,7 @@ import 'package:clear_asset/data/repositories/account_repository.dart';
 import 'package:clear_asset/data/repositories/snapshot_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/features/assets/account_category_picker_screen.dart';
 import 'package:clear_asset/features/assets/account_form_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:clear_asset/features/assets/balance_edit_sheet.dart';
@@ -392,7 +393,7 @@ void main() {
     );
 
     testWidgets(
-      'Adding a new account via + button creates account with initial snapshot and updates Home',
+      'Adding a new account via + button uses category picker, auto-fills default name, and updates Home',
       (WidgetTester tester) async {
         await pumpShell(tester);
 
@@ -401,7 +402,22 @@ void main() {
         await tester.tap(find.byKey(const Key('add_account_button')));
         await tester.pumpAndSettle();
 
+        expect(find.byType(AccountCategoryPickerScreen), findsOneWidget);
+        // Banks stay nested inside the bank sub-picker (no 招商银行 cluttering top grid).
+        expect(find.text('招商银行'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('picker_preset_alipay')));
+        await tester.pumpAndSettle();
+
         expect(find.byType(AccountFormScreen), findsOneWidget);
+        // Auto-filled default name from icon selection
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('account_name_field')))
+              .controller
+              ?.text,
+          '支付宝',
+        );
 
         await tester.enterText(
           find.byKey(const Key('account_name_field')),
@@ -411,8 +427,6 @@ void main() {
           find.byKey(const Key('account_initial_balance_field')),
           '1234.56',
         );
-        await tester.tap(find.text('支付宝'));
-        await tester.pumpAndSettle();
 
         final formScrollable = find
             .descendant(
@@ -655,6 +669,8 @@ void main() {
 
         await tester.tap(find.byKey(const Key('add_account_button')));
         await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('picker_preset_wechat')));
+        await tester.pumpAndSettle();
 
         await tester.enterText(
           find.byKey(const Key('account_name_field')),
@@ -800,7 +816,7 @@ void main() {
     );
 
     testWidgets(
-      'Tapping empty-state "添加第一个账户" CTA opens AccountFormScreen',
+      'Tapping empty-state "添加第一个账户" CTA opens AccountCategoryPickerScreen and supports bank/credit-card sub-picker & smart autofill',
       (WidgetTester tester) async {
         await pumpShell(tester);
 
@@ -808,7 +824,75 @@ void main() {
         await tester.tap(find.text('添加第一个账户'));
         await tester.pumpAndSettle();
 
+        expect(find.byType(AccountCategoryPickerScreen), findsOneWidget);
+
+        // Selecting 基金 goes straight to form with auto-filled name '基金' & category '投资理财'
+        final pickerScrollable = find
+            .descendant(
+              of: find.byKey(const Key('category_picker_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('picker_preset_fund')),
+          pickerScrollable,
+        );
+
         expect(find.byType(AccountFormScreen), findsOneWidget);
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('account_name_field')))
+              .controller
+              ?.text,
+          '基金',
+        );
+
+        // Changing icon via picker -> 信用卡 -> 招商银行 updates auto-filled name to '招商银行信用卡'
+        await tester.tap(find.byKey(const Key('change_icon_button')));
+        await tester.pumpAndSettle();
+        final secondPickerScrollable = find
+            .descendant(
+              of: find.byKey(const Key('category_picker_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('picker_preset_credit_card')),
+          secondPickerScrollable,
+        );
+        expect(find.byKey(const Key('bank_search_field')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('bank_option_cmb')));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('account_name_field')))
+              .controller
+              ?.text,
+          '招商银行信用卡',
+        );
+
+        // Once user edits name manually, switching icon does NOT overwrite it
+        await tester.enterText(
+          find.byKey(const Key('account_name_field')),
+          '我的私人卡',
+        );
+        await tester.tap(find.byKey(const Key('change_icon_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('picker_preset_bank_card')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('bank_option_cmb')));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('account_name_field')))
+              .controller
+              ?.text,
+          '我的私人卡',
+        );
 
         await cleanupTreeAndDb(tester);
       },

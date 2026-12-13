@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:clear_asset/app/app.dart';
 import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/data/db/app_database.dart';
@@ -21,15 +24,31 @@ class _NoopBiometricAuthenticator implements BiometricAuthenticator {
 class _InMemoryBackupFilePort implements BackupFilePort {
   final Map<String, String> exportedFiles = <String, String>{};
   String? lastExportedJson;
-  String? nextPickedJson;
+  PickedFileData? nextPickedFile;
 
   @override
-  Future<void> exportFile({
+  Future<bool> saveFileLocally({
     required String fileName,
-    required String content,
+    required Uint8List bytes,
+    required String mimeType,
+    String? dialogTitle,
+  }) async {
+    final content = utf8.decode(bytes);
+    exportedFiles[fileName] = content;
+    if (fileName.endsWith('.json')) {
+      lastExportedJson = content;
+    }
+    return true;
+  }
+
+  @override
+  Future<void> shareFile({
+    required String fileName,
+    required Uint8List bytes,
     required String mimeType,
     String? subject,
   }) async {
+    final content = utf8.decode(bytes);
     exportedFiles[fileName] = content;
     if (fileName.endsWith('.json')) {
       lastExportedJson = content;
@@ -37,7 +56,7 @@ class _InMemoryBackupFilePort implements BackupFilePort {
   }
 
   @override
-  Future<String?> pickJsonContent() async => nextPickedJson;
+  Future<PickedFileData?> pickFile({String? dialogTitle}) async => nextPickedFile;
 }
 
 void main() {
@@ -89,20 +108,31 @@ void main() {
   Future<void> createAccountViaUi(
     WidgetTester tester, {
     required String name,
-    required String categoryLabel,
-    required String iconLabel,
+    required String presetKey,
+    String? bankKey,
     required String initialAmount,
   }) async {
     await tester.tap(find.byKey(const Key('add_account_button')));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byKey(const Key('account_name_field')), name);
+    final pickerScrollable = find
+        .descendant(
+          of: find.byKey(const Key('category_picker_list')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await scrollAndTap(
+      tester,
+      find.byKey(Key('picker_preset_$presetKey')),
+      scrollable: pickerScrollable,
+    );
 
-    if (categoryLabel != '流动资金') {
-      await tester.tap(find.text(categoryLabel));
+    if (bankKey != null) {
+      await tester.tap(find.byKey(Key('bank_option_$bankKey')));
       await tester.pumpAndSettle();
     }
 
+    await tester.enterText(find.byKey(const Key('account_name_field')), name);
     await tester.enterText(
       find.byKey(const Key('account_initial_balance_field')),
       initialAmount,
@@ -112,15 +142,6 @@ void main() {
       of: find.byKey(const Key('account_form_list')),
       matching: find.byType(Scrollable),
     );
-    await scrollAndTap(
-      tester,
-      find.descendant(
-        of: find.byType(Wrap),
-        matching: find.text(iconLabel),
-      ).first,
-      scrollable: formScrollable,
-    );
-
     await scrollAndTap(
       tester,
       find.byKey(const Key('account_save_button')),
@@ -190,29 +211,27 @@ void main() {
       await createAccountViaUi(
         tester,
         name: '招商银行',
-        categoryLabel: '流动资金',
-        iconLabel: '招商银行',
+        presetKey: 'bank_card',
+        bankKey: 'cmb',
         initialAmount: '10000',
       );
       await createAccountViaUi(
         tester,
         name: '微信',
-        categoryLabel: '流动资金',
-        iconLabel: '微信',
+        presetKey: 'wechat',
         initialAmount: '2000',
       );
       await createAccountViaUi(
         tester,
         name: '沪深300基金',
-        categoryLabel: '投资理财',
-        iconLabel: '基金',
+        presetKey: 'fund',
         initialAmount: '5000',
       );
       await createAccountViaUi(
         tester,
         name: '招行信用卡',
-        categoryLabel: '负债',
-        iconLabel: '信用卡',
+        presetKey: 'credit_card',
+        bankKey: 'cmb',
         initialAmount: '1500',
       );
 
@@ -346,6 +365,8 @@ void main() {
         find.byKey(const Key('export_json_tile')),
         scrollable: settingsScrollable,
       );
+      await tester.tap(find.byKey(const Key('export_save_local_tile')));
+      await tester.pumpAndSettle();
       expect(backupPort.lastExportedJson, isNotNull);
 
       // Wipe all 6 tables in DB
@@ -370,7 +391,10 @@ void main() {
       // Restore exported JSON from Settings
       await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
-      backupPort.nextPickedJson = backupPort.lastExportedJson;
+      backupPort.nextPickedFile = PickedFileData(
+        fileName: 'clearasset-backup.json',
+        bytes: Uint8List.fromList(utf8.encode(backupPort.lastExportedJson!)),
+      );
 
       await scrollAndTap(
         tester,
