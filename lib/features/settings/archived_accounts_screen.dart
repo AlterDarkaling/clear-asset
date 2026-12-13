@@ -230,32 +230,44 @@ class _ArchivedAccountCard extends ConsumerWidget {
           const SizedBox(height: 12),
           Divider(height: 1, color: semantic.cardBorder),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              TextButton.icon(
-                key: Key('view_logs_${account.id}'),
-                onPressed: () => _showLogs(context),
-                icon: const Icon(Icons.history_rounded, size: 18),
-                label: const Text('变动记录'),
-              ),
-              const Spacer(),
-              TextButton.icon(
-                key: Key('hard_delete_${account.id}'),
-                onPressed: () => _hardDelete(context, ref),
-                style: TextButton.styleFrom(
-                  foregroundColor: semantic.negative,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton.icon(
+                  key: Key('view_logs_${account.id}'),
+                  onPressed: () => _showLogs(context),
+                  icon: const Icon(Icons.history_rounded, size: 18),
+                  label: const Text('变动记录'),
                 ),
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                label: const Text('永久删除'),
-              ),
-              const SizedBox(width: 4),
-              FilledButton.tonalIcon(
-                key: Key('restore_account_${account.id}'),
-                onPressed: () => _restore(context, ref),
-                icon: const Icon(Icons.restore_rounded, size: 18),
-                label: const Text('恢复启用'),
-              ),
-            ],
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      key: Key('hard_delete_${account.id}'),
+                      onPressed: () => _hardDelete(context, ref),
+                      style: TextButton.styleFrom(
+                        foregroundColor: semantic.negative,
+                      ),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: const Text('永久删除'),
+                    ),
+                    FilledButton.tonalIcon(
+                      key: Key('restore_account_${account.id}'),
+                      onPressed: () => _restore(context, ref),
+                      icon: const Icon(Icons.restore_rounded, size: 18),
+                      label: const Text('恢复启用'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),

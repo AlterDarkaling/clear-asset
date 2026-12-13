@@ -477,4 +477,53 @@ void main() {
       await cleanupTreeAndDb(tester);
     },
   );
+
+  testWidgets(
+    'ArchivedAccountsScreen renders cleanly without horizontal overflow on 360x780 narrow viewport',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late String archivedId;
+      await tester.runAsync(() async {
+        archivedId = await accountRepo.createAccount(
+          name: '招商银行工资卡（已停用）',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 123456,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 9),
+        );
+        await accountRepo.archiveAccountWithZero(
+          archivedId,
+          archiveDateKey: todayKey,
+          now: DateTime(2026, 12, 12, 9),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            todayKeyProvider.overrideWithValue(todayKey),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(GainLossColorScheme.greenUpRedDown),
+            home: const ArchivedAccountsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(Key('view_logs_$archivedId')), findsOneWidget);
+      expect(find.byKey(Key('hard_delete_$archivedId')), findsOneWidget);
+      expect(find.byKey(Key('restore_account_$archivedId')), findsOneWidget);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
 }
