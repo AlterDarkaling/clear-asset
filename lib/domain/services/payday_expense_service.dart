@@ -60,10 +60,14 @@ final class PaydayExpenseService {
   ///
   /// Otherwise generates `startDate` via [computeScheduledStartDate] and
   /// `endDate` as `nextStartDate - 1 day` (reusing the persisted next cycle's
-  /// `startDate` if present). If the immediately preceding cycle is already
-  /// persisted with a compatible `endDate` (`prev.endDate + 1 day <= endDate`),
-  /// stitches `startDate` to `prev.endDate + 1 day` so adjacent cycles remain
-  /// contiguous without mutating the frozen historical cycle.
+  /// `startDate` if present). Always preserves non-overlapping contiguity with
+  /// any already-persisted adjacent cycles without mutating frozen history:
+  /// - When the immediately preceding cycle is persisted, anchors `startDate`
+  ///   to `prev.endDate + 1 day`. If that exceeds `endDate`, advances `endDate`
+  ///   to `startDate` (1-day bridge cycle) when no next cycle is persisted, or
+  ///   throws a [StateError] when both frozen neighbors leave zero calendar days.
+  /// - When only the next cycle is persisted and scheduled `startDate` exceeds
+  ///   `endDate`, clamps `startDate` to `endDate` (1-day non-overlapping cycle).
   Future<PayCycleRow> ensureCycleExists({
     required String cycleKey,
     required PaydayConfig config,
@@ -94,14 +98,24 @@ final class PaydayExpenseService {
           month: nextMonth,
           config: config,
         );
-    final endDate = DateKey.addDays(nextStartDate, -1);
+    var endDate = DateKey.addDays(nextStartDate, -1);
 
     final prevCycle = await repo.getCycle(prevCycleKey);
     if (prevCycle != null) {
-      final contiguousStart = DateKey.addDays(prevCycle.endDate, 1);
-      if (!DateKey.isAfter(contiguousStart, endDate)) {
-        startDate = contiguousStart;
+      startDate = DateKey.addDays(prevCycle.endDate, 1);
+      if (DateKey.isAfter(startDate, endDate)) {
+        if (nextCycle != null) {
+          throw StateError(
+            'Cannot create non-overlapping cycle $cycleKey: persisted '
+            'neighbors $prevCycleKey (ends ${prevCycle.endDate}) and '
+            '$nextCycleKey (starts ${nextCycle.startDate}) leave no '
+            'available calendar days.',
+          );
+        }
+        endDate = startDate;
       }
+    } else if (nextCycle != null && DateKey.isAfter(startDate, endDate)) {
+      startDate = endDate;
     }
 
     final created = PayCycleRow(

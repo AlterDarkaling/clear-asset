@@ -442,6 +442,44 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test(
+      'rejects inverted cycle dates and propagates isManualOverride flag',
+      () {
+        const invertedCycle = PayCycleRow(
+          cycleKey: '2026-12',
+          startDate: '2027-01-10',
+          endDate: '2027-01-09',
+          isManualOverride: false,
+        );
+
+        expect(
+          () => service.evaluateCycle(
+            cycle: invertedCycle,
+            todayKey: '2027-01-15',
+            accounts: const [],
+            snapshots: const [],
+            adjustments: const [],
+          ),
+          throwsArgumentError,
+        );
+
+        const overriddenCycle = PayCycleRow(
+          cycleKey: '2026-12',
+          startDate: '2026-12-08',
+          endDate: '2027-01-09',
+          isManualOverride: true,
+        );
+        final report = service.evaluateCycle(
+          cycle: overriddenCycle,
+          todayKey: '2027-01-09',
+          accounts: const [],
+          snapshots: const [],
+          adjustments: const [],
+        );
+        expect(report.isManualOverride, isTrue);
+      },
+    );
   });
 
   group('PaydayExpenseService weekend shift & cycle persistence', () {
@@ -691,6 +729,125 @@ void main() {
       },
     );
 
+    test(
+      'isLastDay -> paydayDay=1 weekend-shift collision creates 1-day bridge cycle forward and stitches subsequent cycle',
+      () async {
+        const lastDayShift = PaydayConfig(
+          paydayEnabled: true,
+          isLastDay: true,
+          shiftWeekendToFriday: true,
+        );
+        const rule1Shift = PaydayConfig(
+          paydayEnabled: true,
+          paydayDay: 1,
+          isLastDay: false,
+          shiftWeekendToFriday: true,
+        );
+
+        // 2026-09 under isLastDay: 2026-09-30 (Wed) .. 2026-10-29
+        // (since 2026-10-31 is Sat -> shifts to 2026-10-30).
+        final sep = await service.ensureCycleExists(
+          cycleKey: '2026-09',
+          config: lastDayShift,
+          repo: repo,
+        );
+        expect(sep.startDate, '2026-09-30');
+        expect(sep.endDate, '2026-10-29');
+
+        // Switching to paydayDay=1 with weekend shift:
+        // 2026-11-01 (Sun) shifts to 2026-10-30 -> raw endDate for 2026-10 is 2026-10-29,
+        // which precedes contiguousStart (2026-10-30). Must advance to 1-day bridge 2026-10-30..2026-10-30.
+        final oct = await service.ensureCycleExists(
+          cycleKey: '2026-10',
+          config: rule1Shift,
+          repo: repo,
+        );
+        expect(await repo.getCycle('2026-09'), sep);
+        expect(oct.startDate, '2026-10-30');
+        expect(oct.endDate, '2026-10-30');
+        expect(await repo.getCycle('2026-10'), oct);
+
+        // Subsequent 2026-11 stitches contiguously after the bridge cycle.
+        final nov = await service.ensureCycleExists(
+          cycleKey: '2026-11',
+          config: rule1Shift,
+          repo: repo,
+        );
+        expect(nov.startDate, '2026-10-31');
+        expect(nov.endDate, '2026-11-30');
+      },
+    );
+
+    test(
+      'ensureCycleExists throws StateError without persisting when both frozen neighbors leave zero calendar days',
+      () async {
+        const rule1Shift = PaydayConfig(
+          paydayEnabled: true,
+          paydayDay: 1,
+          isLastDay: false,
+          shiftWeekendToFriday: true,
+        );
+
+        await repo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2026-09',
+            startDate: '2026-09-30',
+            endDate: '2026-10-29',
+            isManualOverride: false,
+          ),
+        );
+        await repo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2026-11',
+            startDate: '2026-10-30',
+            endDate: '2026-11-30',
+            isManualOverride: false,
+          ),
+        );
+
+        await expectLater(
+          service.ensureCycleExists(
+            cycleKey: '2026-10',
+            config: rule1Shift,
+            repo: repo,
+          ),
+          throwsStateError,
+        );
+        expect(await repo.getCycle('2026-10'), isNull);
+      },
+    );
+
+    test(
+      'ensureCycleExists clamps startDate when back-generating before an earlier persisted nextCycle',
+      () async {
+        const lastDayShift = PaydayConfig(
+          paydayEnabled: true,
+          isLastDay: true,
+          shiftWeekendToFriday: true,
+        );
+
+        await repo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2026-11',
+            startDate: '2026-10-30',
+            endDate: '2026-11-30',
+            isManualOverride: false,
+          ),
+        );
+
+        // Scheduled 2026-10 under isLastDay starts 2026-10-30 (> endDate 2026-10-29);
+        // must clamp startDate to 2026-10-29 without crashing or overlapping.
+        final backfilledOct = await service.ensureCycleExists(
+          cycleKey: '2026-10',
+          config: lastDayShift,
+          repo: repo,
+        );
+        expect(backfilledOct.startDate, '2026-10-29');
+        expect(backfilledOct.endDate, '2026-10-29');
+        expect(await repo.getCycle('2026-10'), backfilledOct);
+      },
+    );
+
     test('validates cycleKey format and PaydayConfig bounds', () async {
       const invalidConfig = PaydayConfig(
         paydayEnabled: true,
@@ -822,6 +979,63 @@ void main() {
         // 2026-06 uses only 2026-06 adjustments (delta=0, salary=500000 -> spending=500000).
         expect(reports[4].totalSalaryCents, 500000);
         expect(reports[4].estimatedSpendingCents, 500000);
+      },
+    );
+
+    test(
+      'returns empty list for maxCycles <= 0, empty cycles, or all-future cycles',
+      () {
+        const futureCycles = [
+          PayCycleRow(
+            cycleKey: '2027-02',
+            startDate: '2027-02-10',
+            endDate: '2027-03-09',
+            isManualOverride: false,
+          ),
+        ];
+
+        expect(
+          service.evaluateRecentCycles(
+            cycles: futureCycles,
+            todayKey: '2027-02-20',
+            accounts: const [],
+            snapshots: const [],
+            adjustments: const [],
+            maxCycles: 0,
+          ),
+          isEmpty,
+        );
+        expect(
+          service.evaluateRecentCycles(
+            cycles: futureCycles,
+            todayKey: '2027-02-20',
+            accounts: const [],
+            snapshots: const [],
+            adjustments: const [],
+            maxCycles: -3,
+          ),
+          isEmpty,
+        );
+        expect(
+          service.evaluateRecentCycles(
+            cycles: const [],
+            todayKey: '2027-02-20',
+            accounts: const [],
+            snapshots: const [],
+            adjustments: const [],
+          ),
+          isEmpty,
+        );
+        expect(
+          service.evaluateRecentCycles(
+            cycles: futureCycles,
+            todayKey: '2027-02-09',
+            accounts: const [],
+            snapshots: const [],
+            adjustments: const [],
+          ),
+          isEmpty,
+        );
       },
     );
   });
