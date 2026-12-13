@@ -39,6 +39,22 @@ jobs:
       - name: Run tests
         run: flutter test
 
+      - name: Set up Android release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CLEARASSET_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.CLEARASSET_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.CLEARASSET_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.CLEARASSET_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/clearasset-release.jks
+            printf 'storeFile=clearasset-release.jks\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
+              "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+            echo "Fixed release signing configured."
+          else
+            echo "No signing secrets available (fork PR?); falling back to debug signing."
+          fi
+
       - name: Build Android release APKs (arm64 + universal)
         run: |
           flutter build apk --release --split-per-abi
@@ -145,6 +161,14 @@ jobs:
           if not commits:
               commits = "- 常规维护与构建更新"
 
+          upgrade_warning = ""
+          if tag == "v1.1.0":
+              upgrade_warning = (
+                  "> ⚠️ **本版本起启用固定正式签名**：旧版（v1.0.x 及更早的 v1.1.0 包）覆盖安装会提示"
+                  "签名冲突/安装失败。请先在旧版 **导出完整备份 (.json)** → 卸载旧版 → 安装本版 → 导入备份。"
+                  "这是最后一次需要卸载，之后所有版本均可直接覆盖升级。\n"
+              )
+
           notes = f"""## 净界 ClearAsset {tag}
 
           **不记繁琐流水，只看真实身价。** 纯本地离线、开源的个人资产快照与发薪周期消费推算工具（Android / iOS）。
@@ -168,6 +192,7 @@ jobs:
           - **发薪周期 · 真实消费推算**：支持固定发薪日/月末发薪 + 遇周末提前至周五规则，通过确认大笔入账自动反推真实消费。
           - **隐私与数据自主**：100% 本地 SQLite 离线存储，支持浅/深双主题、红绿涨跌切换、指纹/面容锁、切后台毛玻璃遮罩，以及 JSON 备份恢复与 CSV 导出。
 
+          {upgrade_warning}
           > 💡 **升级前建议**：覆盖安装一般会保留本地数据，但更换测试签名或卸载重装前请务必先在 **「我的 → 导出完整备份 (.json)」** 留存一份备份。
 
           ---
