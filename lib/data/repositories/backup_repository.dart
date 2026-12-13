@@ -85,7 +85,9 @@ class BackupRepository {
   static const int currentSchemaVersion = 1;
 
   static const JsonEncoder _prettyJson = JsonEncoder.withIndent('  ');
-  static final RegExp _datePrefixPattern = RegExp(r'^\d{4}-\d{2}-\d{2}');
+  static final RegExp _isoTimestampPrefixPattern = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T',
+  );
 
   final AppDatabase _db;
   final ValuationEngine _valuationEngine;
@@ -345,13 +347,53 @@ class BackupRepository {
 
     final exportedAt = _requireTimestamp(decoded, 'exportedAt', 'root');
 
-    final rawAccounts = _requireObjectList(decoded, 'accounts');
-    final rawSnapshots = _requireObjectList(decoded, 'balanceSnapshots');
-    final rawEditLogs = _requireObjectList(decoded, 'balanceEditLogs');
-    final rawPayCycles = _requireObjectList(decoded, 'payCycles');
-    final rawAdjustments = _requireObjectList(decoded, 'cycleAdjustments');
-    final rawSettings = _requireObjectList(decoded, 'appSettings');
+    final parsedAccounts = _parseAccounts(
+      _requireObjectList(decoded, 'accounts'),
+    );
+    final balanceSnapshots = _parseSnapshots(
+      _requireObjectList(decoded, 'balanceSnapshots'),
+      parsedAccounts.ids,
+    );
+    final balanceEditLogs = _parseEditLogs(
+      _requireObjectList(decoded, 'balanceEditLogs'),
+      parsedAccounts.ids,
+    );
+    final parsedPayCycles = _parsePayCycles(
+      _requireObjectList(decoded, 'payCycles'),
+    );
+    final cycleAdjustments = _parseAdjustments(
+      _requireObjectList(decoded, 'cycleAdjustments'),
+      parsedPayCycles.keys,
+    );
+    final appSettings = _parseSettings(
+      _requireObjectList(decoded, 'appSettings'),
+    );
 
+    final summary = BackupSummary(
+      schemaVersion: rawSchemaVersion,
+      exportedAt: exportedAt,
+      accountCount: parsedAccounts.rows.length,
+      snapshotCount: balanceSnapshots.length,
+      editLogCount: balanceEditLogs.length,
+      payCycleCount: parsedPayCycles.rows.length,
+      adjustmentCount: cycleAdjustments.length,
+      settingCount: appSettings.length,
+    );
+
+    return _ValidatedBackupPayload(
+      summary: summary,
+      accounts: parsedAccounts.rows,
+      balanceSnapshots: balanceSnapshots,
+      balanceEditLogs: balanceEditLogs,
+      payCycles: parsedPayCycles.rows,
+      cycleAdjustments: cycleAdjustments,
+      appSettings: appSettings,
+    );
+  }
+
+  static ({List<AccountRow> rows, Set<String> ids}) _parseAccounts(
+    List<Map<String, dynamic>> rawAccounts,
+  ) {
     final accountIds = <String>{};
     final accounts = <AccountRow>[];
     for (var i = 0; i < rawAccounts.length; i++) {
@@ -397,7 +439,13 @@ class BackupRepository {
         ),
       );
     }
+    return (rows: accounts, ids: accountIds);
+  }
 
+  static List<BalanceSnapshotRow> _parseSnapshots(
+    List<Map<String, dynamic>> rawSnapshots,
+    Set<String> accountIds,
+  ) {
     final snapshotKeys = <String>{};
     final balanceSnapshots = <BalanceSnapshotRow>[];
     for (var i = 0; i < rawSnapshots.length; i++) {
@@ -434,7 +482,13 @@ class BackupRepository {
         ),
       );
     }
+    return balanceSnapshots;
+  }
 
+  static List<BalanceEditLogRow> _parseEditLogs(
+    List<Map<String, dynamic>> rawEditLogs,
+    Set<String> accountIds,
+  ) {
     final editLogIds = <String>{};
     final balanceEditLogs = <BalanceEditLogRow>[];
     for (var i = 0; i < rawEditLogs.length; i++) {
@@ -474,7 +528,12 @@ class BackupRepository {
         ),
       );
     }
+    return balanceEditLogs;
+  }
 
+  static ({List<PayCycleRow> rows, Set<String> keys}) _parsePayCycles(
+    List<Map<String, dynamic>> rawPayCycles,
+  ) {
     final cycleKeys = <String>{};
     final payCycles = <PayCycleRow>[];
     for (var i = 0; i < rawPayCycles.length; i++) {
@@ -505,7 +564,13 @@ class BackupRepository {
         ),
       );
     }
+    return (rows: payCycles, keys: cycleKeys);
+  }
 
+  static List<CycleAdjustmentRow> _parseAdjustments(
+    List<Map<String, dynamic>> rawAdjustments,
+    Set<String> cycleKeys,
+  ) {
     final adjustmentIds = <String>{};
     final cycleAdjustments = <CycleAdjustmentRow>[];
     for (var i = 0; i < rawAdjustments.length; i++) {
@@ -553,7 +618,12 @@ class BackupRepository {
         ),
       );
     }
+    return cycleAdjustments;
+  }
 
+  static List<AppSettingRow> _parseSettings(
+    List<Map<String, dynamic>> rawSettings,
+  ) {
     final settingKeys = <String>{};
     final appSettings = <AppSettingRow>[];
     for (var i = 0; i < rawSettings.length; i++) {
@@ -569,27 +639,7 @@ class BackupRepository {
 
       appSettings.add(AppSettingRow(key: key, value: value));
     }
-
-    final summary = BackupSummary(
-      schemaVersion: rawSchemaVersion,
-      exportedAt: exportedAt,
-      accountCount: accounts.length,
-      snapshotCount: balanceSnapshots.length,
-      editLogCount: balanceEditLogs.length,
-      payCycleCount: payCycles.length,
-      adjustmentCount: cycleAdjustments.length,
-      settingCount: appSettings.length,
-    );
-
-    return _ValidatedBackupPayload(
-      summary: summary,
-      accounts: accounts,
-      balanceSnapshots: balanceSnapshots,
-      balanceEditLogs: balanceEditLogs,
-      payCycles: payCycles,
-      cycleAdjustments: cycleAdjustments,
-      appSettings: appSettings,
-    );
+    return appSettings;
   }
 
   static List<Map<String, dynamic>> _requireObjectList(
@@ -739,19 +789,22 @@ class BackupRepository {
   }
 
   static void _validateTimestampString(String value, String fieldPath) {
+    if (value != value.trim() || !_isoTimestampPrefixPattern.hasMatch(value)) {
+      throw BackupValidationException(
+        'Invalid ISO-8601 timestamp at $fieldPath: "$value"',
+      );
+    }
+    try {
+      DateKey.parse(value.substring(0, 10));
+    } on FormatException catch (e) {
+      throw BackupValidationException(
+        'Invalid calendar date at $fieldPath: ${e.message}',
+      );
+    }
     if (DateTime.tryParse(value) == null) {
       throw BackupValidationException(
         'Invalid timestamp at $fieldPath: "$value"',
       );
-    }
-    if (_datePrefixPattern.hasMatch(value)) {
-      try {
-        DateKey.parse(value.substring(0, 10));
-      } on FormatException catch (e) {
-        throw BackupValidationException(
-          'Invalid calendar date at $fieldPath: ${e.message}',
-        );
-      }
     }
   }
 

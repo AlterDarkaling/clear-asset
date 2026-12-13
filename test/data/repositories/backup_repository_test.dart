@@ -379,6 +379,19 @@ void main() {
             snapshots.add(Map<String, dynamic>.from(snapshots.first));
             return map;
           }()),
+          'compact rolled-over timestamp': jsonEncode(
+            decodeValid()..['exportedAt'] = '20260230T000000Z',
+          ),
+          'whitespace-padded timestamp': jsonEncode(
+            decodeValid()..['exportedAt'] = ' 2026-12-12T00:00:00Z ',
+          ),
+          'rolled-over calendar date in timestamp': jsonEncode(() {
+            final map = decodeValid();
+            final snapshots = (map['balanceSnapshots'] as List)
+                .cast<Map<String, dynamic>>();
+            snapshots.first['updatedAt'] = '2026-02-29T00:00:00Z';
+            return map;
+          }()),
         };
 
         for (final entry in invalidPayloads.entries) {
