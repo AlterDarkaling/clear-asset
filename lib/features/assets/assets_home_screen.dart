@@ -1,6 +1,7 @@
 import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/core/widgets/amount_text.dart';
+import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
 import 'package:clear_asset/features/assets/account_form_screen.dart';
@@ -80,6 +81,9 @@ class AssetsHomeScreen extends ConsumerWidget {
           masked: masked,
           onToggleMask: () => ref.read(amountMaskedProvider.notifier).toggle(),
           onAddAccount: () => _openAddAccount(context),
+          onReorderAccounts: accounts.isNotEmpty
+              ? () => _openReorderSheet(context, accounts)
+              : null,
         ),
         const SizedBox(height: 20),
         if (accounts.isEmpty)
@@ -110,6 +114,18 @@ class AssetsHomeScreen extends ConsumerWidget {
       ),
     );
   }
+
+  Future<void> _openReorderSheet(
+    BuildContext context,
+    List<AccountWithBalance> accounts,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _AccountReorderSheet(accounts: accounts),
+    );
+  }
 }
 
 class _HeroNetWorthCard extends StatelessWidget {
@@ -118,12 +134,14 @@ class _HeroNetWorthCard extends StatelessWidget {
     required this.masked,
     required this.onToggleMask,
     required this.onAddAccount,
+    this.onReorderAccounts,
   });
 
   final PortfolioValuation valuation;
   final bool masked;
   final VoidCallback onToggleMask;
   final VoidCallback onAddAccount;
+  final VoidCallback? onReorderAccounts;
 
   @override
   Widget build(BuildContext context) {
@@ -167,6 +185,21 @@ class _HeroNetWorthCard extends StatelessWidget {
                 ),
               ),
               const Spacer(),
+              if (onReorderAccounts != null) ...[
+                IconButton(
+                  key: const Key('reorder_accounts_button'),
+                  onPressed: onReorderAccounts,
+                  tooltip: '账户排序',
+                  visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(
+                    backgroundColor: theme.colorScheme.onSurfaceVariant
+                        .withValues(alpha: 0.08),
+                    foregroundColor: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  icon: const Icon(Icons.swap_vert_rounded, size: 20),
+                ),
+                const SizedBox(width: 6),
+              ],
               IconButton(
                 key: const Key('add_account_button'),
                 onPressed: onAddAccount,
@@ -463,6 +496,172 @@ class _EmptyAccountsCard extends StatelessWidget {
             label: const Text('添加第一个账户'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _AccountReorderSheet extends ConsumerStatefulWidget {
+  const _AccountReorderSheet({required this.accounts});
+
+  final List<AccountWithBalance> accounts;
+
+  @override
+  ConsumerState<_AccountReorderSheet> createState() =>
+      _AccountReorderSheetState();
+}
+
+class _AccountReorderSheetState extends ConsumerState<_AccountReorderSheet> {
+  late final Map<AssetCategory, List<AccountWithBalance>> _grouped;
+  late final List<AssetCategory> _availableCategories;
+  late AssetCategory _selectedCategory;
+
+  @override
+  void initState() {
+    super.initState();
+    _grouped = {
+      for (final cat in AssetCategory.values) cat: <AccountWithBalance>[],
+    };
+    for (final item in widget.accounts) {
+      _grouped[item.category]!.add(item);
+    }
+    _availableCategories = [
+      for (final cat in AssetCategory.values)
+        if (_grouped[cat]!.isNotEmpty) cat,
+    ];
+    _selectedCategory = _availableCategories.first;
+  }
+
+  Future<void> _onReorder(int oldIndex, int newIndex) async {
+    final list = _grouped[_selectedCategory]!;
+    if (newIndex == oldIndex) return;
+
+    setState(() {
+      final moved = list.removeAt(oldIndex);
+      list.insert(newIndex, moved);
+    });
+
+    final orderedIds = [
+      for (final cat in AssetCategory.values)
+        for (final item in _grouped[cat]!) item.account.id,
+    ];
+    try {
+      await ref.read(accountRepositoryProvider).reorderAccounts(orderedIds);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('保存排序失败：$error')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    final items = _grouped[_selectedCategory]!;
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.72;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: FrostedContainer(
+        key: const Key('account_reorder_sheet'),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          16,
+          20,
+          16 + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text('调整账户排序', style: theme.textTheme.titleLarge),
+                  const Spacer(),
+                  TextButton(
+                    key: const Key('reorder_done_button'),
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('完成'),
+                  ),
+                ],
+              ),
+              if (_availableCategories.length > 1) ...[
+                const SizedBox(height: 8),
+                SegmentedButton<AssetCategory>(
+                  key: const Key('reorder_category_selector'),
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final cat in _availableCategories)
+                      ButtonSegment<AssetCategory>(
+                        value: cat,
+                        label: Text(cat.displayName),
+                      ),
+                  ],
+                  selected: {_selectedCategory},
+                  onSelectionChanged: (selection) {
+                    setState(() => _selectedCategory = selection.first);
+                  },
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                '按住右侧手柄上下拖动即可调整展示顺序',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ReorderableListView.builder(
+                  key: ValueKey('reorder_list_${_selectedCategory.storageValue}'),
+                  shrinkWrap: true,
+                  buildDefaultDragHandles: false,
+                  itemCount: items.length,
+                  onReorderItem: _onReorder,
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    return Container(
+                      key: ValueKey(item.account.id),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: semantic.cardBackground,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: semantic.cardBorder),
+                      ),
+                      child: ListTile(
+                        leading: AccountIcon(
+                          iconKey: item.account.iconKey,
+                          fallbackName: item.account.name,
+                          accentColor: item.account.accentColor,
+                          size: 32,
+                        ),
+                        title: Text(
+                          item.account.name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: ReorderableDragStartListener(
+                          index: index,
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.drag_handle_rounded,
+                              key: Key('reorder_handle_${item.account.id}'),
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

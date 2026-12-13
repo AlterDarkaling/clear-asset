@@ -25,6 +25,14 @@ class PaydayExpenseTab extends ConsumerStatefulWidget {
 class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
   bool _syncingCycles = false;
   String? _lastSyncedSignature;
+  Object? _cycleSyncError;
+
+  void _retryCycleSync() {
+    setState(() {
+      _lastSyncedSignature = null;
+      _cycleSyncError = null;
+    });
+  }
 
   void _scheduleEnsureCycles({
     required PaydayConfig config,
@@ -34,22 +42,37 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
   }) {
     if (!config.paydayEnabled || _syncingCycles) return;
     final service = ref.read(paydayExpenseServiceProvider);
-    final currentKey = resolveCurrentCycleKey(
-      todayKey: todayKey,
-      config: config,
-      existingCycles: cycles,
-      service: service,
-    );
+    final String currentKey;
+    try {
+      currentKey = resolveCurrentCycleKey(
+        todayKey: todayKey,
+        config: config,
+        existingCycles: cycles,
+        service: service,
+      );
+    } on Object catch (error) {
+      if (_cycleSyncError?.toString() != error.toString()) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            setState(() => _cycleSyncError = error);
+          }
+        });
+      }
+      return;
+    }
     final hasCurrent = cycles.any((c) => c.cycleKey == currentKey);
     final earliest =
         ref.read(valuationEngineProvider).earliestSnapshotDate(snapshots);
     final signature = '$todayKey|$currentKey|${config.paydayDay}|'
         '${config.isLastDay}|${config.shiftWeekendToFriday}|$earliest';
-    if (hasCurrent && _lastSyncedSignature == signature) return;
+    if (hasCurrent || _lastSyncedSignature == signature) {
+      return;
+    }
 
     final repo = ref.read(payCycleRepositoryProvider);
     _syncingCycles = true;
     _lastSyncedSignature = signature;
+    _cycleSyncError = null;
     Future.microtask(() async {
       try {
         await ensureRecentPayCycles(
@@ -60,8 +83,19 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
           repo: repo,
           service: service,
         );
-      } finally {
-        _syncingCycles = false;
+        if (mounted) {
+          setState(() {
+            _syncingCycles = false;
+            _cycleSyncError = null;
+          });
+        }
+      } on Object catch (error) {
+        if (mounted) {
+          setState(() {
+            _syncingCycles = false;
+            _cycleSyncError = error;
+          });
+        }
       }
     });
   }
@@ -144,41 +178,66 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
     );
 
     final service = ref.read(paydayExpenseServiceProvider);
-    final currentCycleKey = resolveCurrentCycleKey(
-      todayKey: todayKey,
-      config: config,
-      existingCycles: cycles,
-      service: service,
-    );
-    final targetKey = selectedCycleKey ?? currentCycleKey;
-    PayCycleRow? foundCycle = cycles.cast<PayCycleRow?>().firstWhere(
-          (c) => c!.cycleKey == targetKey,
-          orElse: () => null,
-        );
+    String? currentCycleKey;
+    Object? resolveError = _cycleSyncError;
+    try {
+      currentCycleKey = resolveCurrentCycleKey(
+        todayKey: todayKey,
+        config: config,
+        existingCycles: cycles,
+        service: service,
+      );
+    } on Object catch (error) {
+      resolveError = error;
+    }
 
-    if (foundCycle == null && selectedCycleKey != null) {
-      foundCycle = cycles.cast<PayCycleRow?>().firstWhere(
-            (c) => c!.cycleKey == currentCycleKey,
-            orElse: () => null,
-          );
+    final targetKey = selectedCycleKey ?? currentCycleKey;
+    PayCycleRow? foundCycle = targetKey == null
+        ? null
+        : cycles.cast<PayCycleRow?>().firstWhere(
+              (c) => c!.cycleKey == targetKey,
+              orElse: () => null,
+            );
+
+    if (foundCycle == null) {
+      if (selectedCycleKey != null && currentCycleKey != null) {
+        foundCycle = cycles.cast<PayCycleRow?>().firstWhere(
+              (c) => c!.cycleKey == currentCycleKey,
+              orElse: () => null,
+            );
+        final cycleNotifier = ref.read(selectedCycleKeyProvider.notifier);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            cycleNotifier.select(null);
+          }
+        });
+      }
       if (foundCycle == null && cycles.isNotEmpty) {
         final eligible = cycles
             .where((c) => !DateKey.isAfter(c.startDate, todayKey))
             .toList(growable: false);
-        foundCycle = eligible.isNotEmpty ? eligible.last : cycles.last;
+        foundCycle = eligible.isNotEmpty ? eligible.last : null;
       }
-      final cycleNotifier = ref.read(selectedCycleKeyProvider.notifier);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          cycleNotifier.select(null);
-        }
-      });
     }
 
     if (foundCycle == null) {
-      return const Center(child: CircularProgressIndicator());
+      if (_syncingCycles && resolveError == null) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return ListView(
+        key: const Key('payday_expense_list'),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
+        children: [
+          _CycleSyncErrorCard(
+            error: resolveError,
+            onRetry: _retryCycleSync,
+          ),
+        ],
+      );
     }
     final activeCycle = foundCycle;
+    final hasCurrent = currentCycleKey != null &&
+        cycles.any((c) => c.cycleKey == currentCycleKey);
 
     final report = service.evaluateCycle(
       cycle: activeCycle,
@@ -198,12 +257,27 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
       adjustments: adjustments,
       maxCycles: 6,
     );
-    final canGoNext = activeCycle.cycleKey.compareTo(currentCycleKey) < 0;
+    final canGoNext = currentCycleKey != null &&
+        activeCycle.cycleKey.compareTo(currentCycleKey) < 0 &&
+        (hasCurrent ||
+            cycles.any(
+              (c) =>
+                  c.cycleKey.compareTo(activeCycle.cycleKey) > 0 &&
+                  !DateKey.isAfter(c.startDate, todayKey),
+            ));
 
     return ListView(
       key: const Key('payday_expense_list'),
       padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
       children: [
+        if (resolveError != null && !hasCurrent) ...[
+          _CycleSyncErrorCard(
+            error: resolveError,
+            onRetry: _retryCycleSync,
+            compact: true,
+          ),
+          const SizedBox(height: 12),
+        ],
         _CycleNavigator(
           cycle: activeCycle,
           canGoNext: canGoNext,
@@ -690,6 +764,35 @@ class _SpendingHeroCard extends StatelessWidget {
               ],
             ],
           ),
+          if (report.isFirstCycleFallback) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('first_cycle_fallback_banner'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '首期以首个快照日 ${report.startRefDate} 为基准',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (report.hasNegativeSpendingWarning) ...[
             const SizedBox(height: 12),
             Container(
@@ -1242,6 +1345,86 @@ class _AdjustmentSheetState extends State<_AdjustmentSheet> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _CycleSyncErrorCard extends StatelessWidget {
+  const _CycleSyncErrorCard({
+    required this.error,
+    required this.onRetry,
+    this.compact = false,
+  });
+
+  final Object? error;
+  final VoidCallback onRetry;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    final detail = switch (error) {
+      StateError(:final message) => message,
+      ArgumentError(:final message) when message != null => message.toString(),
+      Object e => e.toString(),
+      null => '当前周期暂不可用，请重试或在「我的 → 发薪日设置」中调整发薪日规则。',
+    };
+
+    return Container(
+      key: const Key('payday_cycle_error_card'),
+      padding: EdgeInsets.all(compact ? 14 : 18),
+      decoration: BoxDecoration(
+        color: semantic.cardBackground,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: semantic.negative.withValues(alpha: 0.35),
+          width: 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 20,
+                color: semantic.negative,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '无法生成当前发薪周期',
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            detail,
+            style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '请前往「我的 → 发薪日设置」检查发薪日规则，或点击重试。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              key: const Key('retry_cycle_sync_button'),
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('重试'),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -242,5 +242,42 @@ void main() {
       final cycles = await repo.getAllCycles();
       expect(cycles.map((c) => c.cycleKey).toList(), ['2026-12']);
     });
+
+    test('rethrows StateError when currentCycleKey cannot be materialized', () async {
+      const config = PaydayConfig(
+        paydayEnabled: true,
+        paydayDay: 10,
+        shiftWeekendToFriday: true,
+      );
+      await repo.upsertCycle(
+        const PayCycleRow(
+          cycleKey: '2026-11',
+          startDate: '2026-11-10',
+          endDate: '2026-12-10',
+          isManualOverride: true,
+        ),
+      );
+      await repo.upsertCycle(
+        const PayCycleRow(
+          cycleKey: '2027-01',
+          startDate: '2026-12-10',
+          endDate: '2026-12-10',
+          isManualOverride: true,
+        ),
+      );
+
+      final existingCycles = await repo.getAllCycles();
+      await expectLater(
+        () => ensureRecentPayCycles(
+          todayKey: '2026-12-12',
+          config: config,
+          existingCycles: existingCycles,
+          earliestSnapshotDate: null,
+          repo: repo,
+          service: service,
+        ),
+        throwsStateError,
+      );
+    });
   });
 }

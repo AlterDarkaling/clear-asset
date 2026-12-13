@@ -392,6 +392,61 @@ void main() {
             snapshots.first['updatedAt'] = '2026-02-29T00:00:00Z';
             return map;
           }()),
+          'invalid payday_day=31': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.firstWhere((s) => s['key'] == 'payday_day')['value'] = '31';
+            return map;
+          }()),
+          'invalid payday_day=0': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.firstWhere((s) => s['key'] == 'payday_day')['value'] = '0';
+            return map;
+          }()),
+          'negative payday_default_salary_cents': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.firstWhere(
+              (s) => s['key'] == 'payday_default_salary_cents',
+            )['value'] = '-500';
+            return map;
+          }()),
+          'invalid gain_loss_scheme': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.firstWhere(
+              (s) => s['key'] == 'gain_loss_scheme',
+            )['value'] = 'purple_up_yellow_down';
+            return map;
+          }()),
+          'invalid theme_mode': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.firstWhere((s) => s['key'] == 'theme_mode')['value'] =
+                'amoled';
+            return map;
+          }()),
+          'invalid boolean payday_enabled': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.firstWhere((s) => s['key'] == 'payday_enabled')['value'] =
+                'yes';
+            return map;
+          }()),
+          'payday_enabled without payday_day when not last day': jsonEncode(() {
+            final map = decodeValid();
+            final settings =
+                (map['appSettings'] as List).cast<Map<String, dynamic>>();
+            settings.removeWhere((s) => s['key'] == 'payday_day');
+            return map;
+          }()),
         };
 
         for (final entry in invalidPayloads.entries) {

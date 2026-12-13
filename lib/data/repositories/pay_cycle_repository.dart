@@ -334,13 +334,21 @@ class PayCycleRepository {
     final map = <String, String>{for (final row in rows) row.key: row.value};
     final isLastDay = map[_keyIsLastDay] == 'true';
     final rawDay = map[_keyPaydayDay];
-    final parsedDay =
+    final candidateDay =
         isLastDay || rawDay == null ? null : int.tryParse(rawDay);
+    final parsedDay =
+        (candidateDay != null && candidateDay >= 1 && candidateDay <= 28)
+            ? candidateDay
+            : null;
     final rawSalary = map[_keyDefaultSalaryCents];
-    final parsedSalary = rawSalary == null ? null : int.tryParse(rawSalary);
+    final candidateSalary = rawSalary == null ? null : int.tryParse(rawSalary);
+    final parsedSalary =
+        (candidateSalary != null && candidateSalary >= 0) ? candidateSalary : null;
+    final paydayEnabled =
+        map[_keyPaydayEnabled] == 'true' && (isLastDay || parsedDay != null);
 
     return PaydayConfig(
-      paydayEnabled: map[_keyPaydayEnabled] == 'true',
+      paydayEnabled: paydayEnabled,
       paydayDay: parsedDay,
       isLastDay: isLastDay,
       shiftWeekendToFriday: map[_keyShiftWeekend] != 'false',

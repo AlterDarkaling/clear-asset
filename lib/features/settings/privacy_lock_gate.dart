@@ -106,6 +106,7 @@ class _PrivacyLockGateState extends ConsumerState<PrivacyLockGate>
           });
         }
       case AppLifecycleState.resumed:
+        _pausedDuringAuth = false;
         ref.invalidate(todayKeyProvider);
         if (_biometricEnabled &&
             _isLocked &&
@@ -158,15 +159,23 @@ class _PrivacyLockGateState extends ConsumerState<PrivacyLockGate>
             );
 
     if (!mounted) return;
+    final wasPausedDuringAuth = _pausedDuringAuth;
+    final lifecycleState = WidgetsBinding.instance.lifecycleState;
+    final isBackgrounded = lifecycleState == AppLifecycleState.paused ||
+        lifecycleState == AppLifecycleState.hidden;
     setState(() {
       _authenticating = false;
+      _pausedDuringAuth = false;
       if (!_biometricEnabled) {
         _isLocked = false;
-      } else if (authenticated && !_pausedDuringAuth) {
+      } else if (authenticated && !wasPausedDuringAuth && !isBackgrounded) {
         _isLocked = false;
         _autoAuthAttemptedForCurrentLock = false;
       } else {
         _isLocked = true;
+        if (authenticated && (wasPausedDuringAuth || isBackgrounded)) {
+          _autoAuthAttemptedForCurrentLock = false;
+        }
       }
     });
   }

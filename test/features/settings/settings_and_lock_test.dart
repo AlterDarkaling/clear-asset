@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clear_asset/app/app.dart';
 import 'package:clear_asset/app/navigation_shell.dart';
 import 'package:clear_asset/core/theme/app_colors.dart';
@@ -25,6 +27,7 @@ class _FakeBiometricAuthenticator implements BiometricAuthenticator {
   bool supported = true;
   bool authResult = true;
   int authenticateCalls = 0;
+  Completer<bool>? pendingCompleter;
 
   @override
   Future<bool> isSupported() async => supported;
@@ -32,6 +35,11 @@ class _FakeBiometricAuthenticator implements BiometricAuthenticator {
   @override
   Future<bool> authenticate({required String reason}) async {
     authenticateCalls++;
+    final completer = pendingCompleter;
+    if (completer != null) {
+      pendingCompleter = null;
+      return completer.future;
+    }
     return authResult;
   }
 }
@@ -522,6 +530,55 @@ void main() {
       expect(find.byKey(Key('view_logs_$archivedId')), findsOneWidget);
       expect(find.byKey(Key('hard_delete_$archivedId')), findsOneWidget);
       expect(find.byKey(Key('restore_account_$archivedId')), findsOneWidget);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'PrivacyLockGate unlocks cleanly after paused -> resumed while authenticate() is in-flight',
+    (tester) async {
+      await tester.runAsync(() async {
+        await settingsRepo.updatePreferences(
+          const AppPreferences(biometricLockEnabled: true),
+        );
+      });
+      final authCompleter = Completer<bool>();
+      fakeAuth.pendingCompleter = authCompleter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            todayKeyProvider.overrideWithValue(todayKey),
+            biometricAuthenticatorProvider.overrideWithValue(fakeAuth),
+            backupPortProvider.overrideWithValue(fakeBackupPort),
+          ],
+          child: const ClearAssetApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(fakeAuth.authenticateCalls, 1);
+      expect(find.byKey(const Key('privacy_lock_shield')), findsOneWidget);
+      expect(find.text('验证中...'), findsOneWidget);
+
+      // Simulate Android launching device PIN/pattern Activity (pauses MainActivity)
+      // and returning back to MainActivity before/around authenticate() completing.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      authCompleter.complete(true);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('privacy_lock_shield')), findsNothing);
+      expect(find.byType(NavigationShell), findsOneWidget);
 
       await cleanupTreeAndDb(tester);
     },

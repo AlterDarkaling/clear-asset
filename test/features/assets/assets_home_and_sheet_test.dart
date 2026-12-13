@@ -841,5 +841,56 @@ void main() {
         await tester.pump(const Duration(milliseconds: 1));
       },
     );
+
+    testWidgets(
+      'Reordering accounts via modal sheet persists via AccountRepository.reorderAccounts and updates display order',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        // Initial liquid order: 招商银行 above 微信.
+        expect(
+          tester.getTopLeft(find.text('招商银行')).dy,
+          lessThan(tester.getTopLeft(find.text('微信')).dy),
+        );
+
+        await tester.tap(find.byKey(const Key('reorder_accounts_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('account_reorder_sheet')), findsOneWidget);
+
+        final accountsBefore = await accountRepo.getAllAccounts();
+        final cmb = accountsBefore.firstWhere((a) => a.name == '招商银行');
+        final wechat = accountsBefore.firstWhere((a) => a.name == '微信');
+        final fund = accountsBefore.firstWhere((a) => a.name == '沪深300基金');
+        final card = accountsBefore.firstWhere((a) => a.name == '招行信用卡');
+
+        // Drag 招商银行 below 微信 inside the liquid category list.
+        final handleFinder = find.byKey(Key('reorder_handle_${cmb.id}'));
+        await tester.timedDrag(
+          handleFinder,
+          const Offset(0, 75),
+          const Duration(milliseconds: 300),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('reorder_done_button')));
+        await tester.pumpAndSettle();
+
+        // Display order on AssetsHomeScreen is updated: 微信 now appears above 招商银行.
+        expect(
+          tester.getTopLeft(find.text('微信')).dy,
+          lessThan(tester.getTopLeft(find.text('招商银行')).dy),
+        );
+
+        // Persisted sortOrder in DB reflects [微信, 招商银行, 沪深300基金, 招行信用卡].
+        final accountsAfter = await accountRepo.getAllAccounts();
+        expect(
+          accountsAfter.map((a) => a.id).toList(),
+          [wechat.id, cmb.id, fund.id, card.id],
+        );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
 }

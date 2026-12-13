@@ -740,7 +740,189 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      'PaydayExpenseTab renders first-cycle baseline hint when isFirstCycleFallback is true and hides it when prior snapshot exists',
+      (WidgetTester tester) async {
+        final now = DateTime(2026, 12, 12, 10, 0);
+        final cashId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 1000000,
+          initialDateKey: '2026-12-11',
+          now: now,
+        );
+        await payCycleRepo.saveConfig(
+          const PaydayConfig(
+            paydayEnabled: true,
+            paydayDay: 10,
+            shiftWeekendToFriday: true,
+          ),
+        );
+
+        await pumpAnalytics(tester);
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('first_cycle_fallback_banner')), findsOneWidget);
+        expect(find.text('首期以首个快照日 2026-12-11 为基准'), findsOneWidget);
+
+        // Once a pre-cycle snapshot exists on 2026-12-09, the hint disappears.
+        await tester.runAsync(() async {
+          await snapshotRepo.upsertDailyBalance(
+            accountId: cashId,
+            recordDate: '2026-12-09',
+            balanceCents: 1100000,
+            now: now,
+          );
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('first_cycle_fallback_banner')), findsNothing);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'PaydayExpenseTab never spins forever when cycle materialization fails and recovers cleanly on retry',
+      (WidgetTester tester) async {
+        final now = DateTime(2026, 12, 12, 10, 0);
+        await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 1000000,
+          initialDateKey: '2026-12-10',
+          now: now,
+        );
+        await payCycleRepo.saveConfig(
+          const PaydayConfig(
+            paydayEnabled: true,
+            paydayDay: 10,
+            shiftWeekendToFriday: true,
+          ),
+        );
+        // Frozen neighbors leaving zero calendar days for 2026-12 (currentCycleKey).
+        await payCycleRepo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2026-11',
+            startDate: '2026-11-10',
+            endDate: '2026-12-10',
+            isManualOverride: true,
+          ),
+        );
+        await payCycleRepo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2027-01',
+            startDate: '2026-12-10',
+            endDate: '2026-12-10',
+            isManualOverride: true,
+          ),
+        );
+
+        await pumpAnalytics(tester);
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byKey(const Key('payday_cycle_error_card')), findsOneWidget);
+        expect(find.byKey(const Key('retry_cycle_sync_button')), findsOneWidget);
+        // Falls back to latest eligible cycle ('2026-11') when current cycle fails.
+        expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
+
+        // Fix the blocking neighbor and retry; error card clears and 2026-12 renders.
+        await (db.delete(db.payCycles)
+              ..where((t) => t.cycleKey.equals('2027-01')))
+            .go();
+        await payCycleRepo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2026-11',
+            startDate: '2026-11-10',
+            endDate: '2026-12-09',
+            isManualOverride: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('retry_cycle_sync_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('payday_cycle_error_card')), findsNothing);
+        expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
+        expect(find.textContaining('12.10'), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'PaydayExpenseTab shows error card instead of infinite spinner when no fallback cycle exists',
+      (WidgetTester tester) async {
+        await payCycleRepo.saveConfig(
+          const PaydayConfig(
+            paydayEnabled: true,
+            paydayDay: 10,
+            shiftWeekendToFriday: true,
+          ),
+        );
+        // Only a future cycle exists (starts after todayKey) so no eligible cycle
+        // can be evaluated, and ensureCycleExists for 2026-12 fails because
+        // 2026-11/2027-01? Even simpler: override payCycleRepositoryProvider with
+        // a repo that fails upsertCycle, or use future cycle + failing repo.
+        final failingRepo = _FailingUpsertPayCycleRepository(db);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              todayKeyProvider.overrideWithValue(todayKey),
+              payCycleRepositoryProvider.overrideWithValue(failingRepo),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(GainLossColorScheme.greenUpRedDown),
+              home: const AnalyticsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byKey(const Key('payday_cycle_error_card')), findsOneWidget);
+        expect(find.byKey(const Key('retry_cycle_sync_button')), findsOneWidget);
+
+        // Allow upsertCycle to succeed and tap retry.
+        failingRepo.shouldFail = false;
+        await tester.tap(find.byKey(const Key('retry_cycle_sync_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('payday_cycle_error_card')), findsNothing);
+        expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
+}
+
+class _FailingUpsertPayCycleRepository extends PayCycleRepository {
+  _FailingUpsertPayCycleRepository(super.db);
+
+  bool shouldFail = true;
+
+  @override
+  Future<void> upsertCycle(PayCycleRow cycle) async {
+    if (shouldFail) {
+      throw StateError('Simulated cycle creation failure');
+    }
+    return super.upsertCycle(cycle);
+  }
 }
 
 class _AlwaysMaskedNotifier extends AmountMaskedNotifier {

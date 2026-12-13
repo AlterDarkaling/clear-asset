@@ -192,6 +192,47 @@ void main() {
       );
     });
 
+    test(
+      'defensively discards out-of-range payday_day, negative salary, and invalid enabled state on decode',
+      () async {
+        await db.into(db.appSettings).insertOnConflictUpdate(
+              AppSettingsCompanion.insert(key: 'payday_enabled', value: 'true'),
+            );
+        await db.into(db.appSettings).insertOnConflictUpdate(
+              AppSettingsCompanion.insert(
+                key: 'payday_is_last_day',
+                value: 'false',
+              ),
+            );
+        await db.into(db.appSettings).insertOnConflictUpdate(
+              AppSettingsCompanion.insert(key: 'payday_day', value: '31'),
+            );
+        await db.into(db.appSettings).insertOnConflictUpdate(
+              AppSettingsCompanion.insert(
+                key: 'payday_default_salary_cents',
+                value: '-100',
+              ),
+            );
+
+        final decoded = await payCycleRepo.getConfig();
+        expect(decoded.paydayDay, isNull);
+        expect(decoded.defaultSalaryCents, isNull);
+        expect(decoded.paydayEnabled, isFalse);
+
+        // When payday_is_last_day is true, paydayEnabled stays true even with null paydayDay.
+        await db.into(db.appSettings).insertOnConflictUpdate(
+              AppSettingsCompanion.insert(
+                key: 'payday_is_last_day',
+                value: 'true',
+              ),
+            );
+        final lastDayDecoded = await payCycleRepo.getConfig();
+        expect(lastDayDecoded.paydayEnabled, isTrue);
+        expect(lastDayDecoded.isLastDay, isTrue);
+        expect(lastDayDecoded.paydayDay, isNull);
+      },
+    );
+
     test('manages cycle adjustments and enforces foreign keys', () async {
       await expectLater(
         () => payCycleRepo.addAdjustment(

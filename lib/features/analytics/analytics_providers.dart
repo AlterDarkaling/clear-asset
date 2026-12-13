@@ -375,6 +375,9 @@ Future<void> ensureRecentPayCycles({
         repo: repo,
       );
     } on StateError {
+      if (key == currentKey) {
+        rethrow;
+      }
       // Ignore if frozen neighbor bounds leave 0 days for a synthetic bridge.
     }
   }

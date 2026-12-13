@@ -621,10 +621,26 @@ class BackupRepository {
     return cycleAdjustments;
   }
 
+  static const Set<String> _validThemeModes = {'system', 'light', 'dark'};
+  static const Set<String> _validGainLossSchemes = {
+    'green_up_red_down',
+    'red_up_green_down',
+  };
+  static const Set<String> _booleanSettingKeys = {
+    'hide_amounts_on_launch',
+    'biometric_lock_enabled',
+    'payday_enabled',
+    'payday_is_last_day',
+    'payday_shift_weekend_to_friday',
+    'payday_shift_weekend',
+  };
+  static final RegExp _unsignedDigitsPattern = RegExp(r'^\d+$');
+
   static List<AppSettingRow> _parseSettings(
     List<Map<String, dynamic>> rawSettings,
   ) {
     final settingKeys = <String>{};
+    final settingsMap = <String, String>{};
     final appSettings = <AppSettingRow>[];
     for (var i = 0; i < rawSettings.length; i++) {
       final item = rawSettings[i];
@@ -636,10 +652,78 @@ class BackupRepository {
         );
       }
       final value = _requireString(item, 'value', ctx);
+      _validateSettingValue(key: key, value: value, ctx: ctx);
 
+      settingsMap[key] = value;
       appSettings.add(AppSettingRow(key: key, value: value));
     }
+
+    if (settingsMap['payday_enabled'] == 'true' &&
+        settingsMap['payday_is_last_day'] != 'true' &&
+        !settingsMap.containsKey('payday_day')) {
+      throw const BackupValidationException(
+        'appSettings requires "payday_day" (1..28) when "payday_enabled" is "true" '
+        'and "payday_is_last_day" is not "true"',
+      );
+    }
+
     return appSettings;
+  }
+
+  static void _validateSettingValue({
+    required String key,
+    required String value,
+    required String ctx,
+  }) {
+    if (key == 'theme_mode') {
+      if (!_validThemeModes.contains(value)) {
+        throw BackupValidationException(
+          'Invalid appSetting "theme_mode" value "$value" at $ctx',
+        );
+      }
+      return;
+    }
+
+    if (key == 'gain_loss_scheme') {
+      if (!_validGainLossSchemes.contains(value)) {
+        throw BackupValidationException(
+          'Invalid appSetting "gain_loss_scheme" value "$value" at $ctx',
+        );
+      }
+      return;
+    }
+
+    if (_booleanSettingKeys.contains(key)) {
+      if (value != 'true' && value != 'false') {
+        throw BackupValidationException(
+          'Invalid boolean appSetting "$key" value "$value" at $ctx',
+        );
+      }
+      return;
+    }
+
+    if (key == 'payday_day') {
+      final parsed = _unsignedDigitsPattern.hasMatch(value)
+          ? int.tryParse(value)
+          : null;
+      if (parsed == null || parsed < 1 || parsed > 28) {
+        throw BackupValidationException(
+          'Invalid appSetting "payday_day" value "$value" at $ctx (expected 1..28)',
+        );
+      }
+      return;
+    }
+
+    if (key == 'payday_default_salary_cents') {
+      final parsed = _unsignedDigitsPattern.hasMatch(value)
+          ? int.tryParse(value)
+          : null;
+      if (parsed == null || parsed < 0) {
+        throw BackupValidationException(
+          'Invalid appSetting "payday_default_salary_cents" value "$value" at $ctx',
+        );
+      }
+    }
   }
 
   static List<Map<String, dynamic>> _requireObjectList(
