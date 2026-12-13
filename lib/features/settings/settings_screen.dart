@@ -245,6 +245,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  Future<void> _openClearDataDialog() async {
+    if (_busyBackup) return;
+    setState(() => _busyBackup = true);
+    final CurrentDataStats stats;
+    try {
+      stats = await ref.read(backupRepositoryProvider).getCurrentDataStats();
+    } on Object catch (error) {
+      _showSnackBar('读取本地数据统计失败：$error');
+      return;
+    } finally {
+      if (mounted) {
+        setState(() => _busyBackup = false);
+      }
+    }
+
+    if (!mounted) return;
+    if (!stats.hasAnyData) {
+      _showSnackBar('当前暂无可清除的数据或记录');
+      return;
+    }
+
+    final action = await showDialog<_ClearDialogResult>(
+      context: context,
+      builder: (_) => _ClearDataDialog(stats: stats),
+    );
+    if (action == null || !mounted) return;
+
+    if (action.exportBackupFirst) {
+      await _exportJson();
+      return;
+    }
+
+    final scope = action.scope;
+    if (scope == null) return;
+
+    setState(() => _busyBackup = true);
+    try {
+      await ref.read(backupRepositoryProvider).clearLocalData(scope);
+      ref.invalidate(selectedCycleKeyProvider);
+      ref.invalidate(includeExcludedAccountsProvider);
+      if (scope == ClearDataScope.allLocalData) {
+        ref.invalidate(todayKeyProvider);
+      }
+      _showSnackBar(
+        scope == ClearDataScope.snapshotsAndLogsOnly
+            ? '已清空历史快照与记录，现有账户已保留'
+            : '已清空全部本地数据',
+      );
+    } on Object catch (error) {
+      _showSnackBar('清除失败：$error');
+    } finally {
+      if (mounted) {
+        setState(() => _busyBackup = false);
+      }
+    }
+  }
+
   Future<void> _openAboutNotice() async {
     await showDialog<void>(
       context: context,
@@ -519,6 +576,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     );
                   },
+                ),
+                Divider(height: 1, color: semantic.cardBorder),
+                ListTile(
+                  key: const Key('clear_data_tile'),
+                  leading: Icon(
+                    Icons.delete_sweep_outlined,
+                    color: theme.colorScheme.error,
+                  ),
+                  title: Text(
+                    '清除记录 / 重置数据',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                  subtitle: const Text('清空历史账单快照或重置全部本地数据'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _busyBackup ? null : _openClearDataDialog,
                 ),
               ],
             ),
@@ -951,6 +1023,217 @@ class _ExportActionSheet extends StatelessWidget {
           ),
         ],
       ),
+      ),
+    );
+  }
+}
+
+final class _ClearDialogResult {
+  const _ClearDialogResult({
+    this.scope,
+    this.exportBackupFirst = false,
+  });
+
+  final ClearDataScope? scope;
+  final bool exportBackupFirst;
+}
+
+class _ClearDataDialog extends StatefulWidget {
+  const _ClearDataDialog({required this.stats});
+
+  final CurrentDataStats stats;
+
+  @override
+  State<_ClearDataDialog> createState() => _ClearDataDialogState();
+}
+
+class _ClearDataDialogState extends State<_ClearDataDialog> {
+  ClearDataScope _selectedScope = ClearDataScope.snapshotsAndLogsOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    final errorColor = theme.colorScheme.error;
+    final stats = widget.stats;
+
+    return AlertDialog(
+      title: Text(
+        '清除记录 / 重置数据',
+        style: TextStyle(color: errorColor, fontWeight: FontWeight.w600),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '当前共有 ${stats.accountCount} 个账户、'
+              '${stats.snapshotCount} 条历史快照、'
+              '${stats.editLogCount} 条变动记录'
+              '${stats.adjustmentCount > 0 ? '、${stats.adjustmentCount} 条周期调账' : ''}。',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            _ClearScopeOption(
+              key: const Key('clear_scope_records_only'),
+              selected: _selectedScope == ClearDataScope.snapshotsAndLogsOnly,
+              title: '仅清除账单与历史记录',
+              subtitle: '清空历史快照、变动日志和消费推算流水，保留现有账户及设置',
+              accentColor: theme.colorScheme.primary,
+              semantic: semantic,
+              theme: theme,
+              onTap: () => setState(
+                () => _selectedScope = ClearDataScope.snapshotsAndLogsOnly,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _ClearScopeOption(
+              key: const Key('clear_scope_all_data'),
+              selected: _selectedScope == ClearDataScope.allLocalData,
+              title: '彻底清空全部本地数据',
+              subtitle: '删除全部账户、快照、变动日志及设置，恢复初始空白状态',
+              accentColor: errorColor,
+              semantic: semantic,
+              theme: theme,
+              onTap: () => setState(
+                () => _selectedScope = ClearDataScope.allLocalData,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: errorColor.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: errorColor.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 16,
+                    color: errorColor,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '所有数据仅保存在手机本地，清除后不可恢复，建议先导出备份。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: errorColor,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('clear_data_backup_first_button'),
+          onPressed: () => Navigator.of(context).pop(
+            const _ClearDialogResult(exportBackupFirst: true),
+          ),
+          child: const Text('先导出备份'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('clear_data_confirm_button'),
+          style: FilledButton.styleFrom(
+            backgroundColor: errorColor,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.of(context).pop(
+            _ClearDialogResult(scope: _selectedScope),
+          ),
+          child: const Text('确认清除'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ClearScopeOption extends StatelessWidget {
+  const _ClearScopeOption({
+    super.key,
+    required this.selected,
+    required this.title,
+    required this.subtitle,
+    required this.accentColor,
+    required this.semantic,
+    required this.theme,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final String title;
+  final String subtitle;
+  final Color accentColor;
+  final SemanticColors semantic;
+  final ThemeData theme;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected
+          ? accentColor.withValues(alpha: 0.08)
+          : theme.scaffoldBackgroundColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: selected ? accentColor : semantic.cardBorder,
+          width: selected ? 1.5 : 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                selected
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 20,
+                color: selected
+                    ? accentColor
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(height: 1.35),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

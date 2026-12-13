@@ -656,4 +656,64 @@ void main() {
       await cleanupTreeAndDb(tester);
     },
   );
+
+  testWidgets(
+    'Clear data dialog supports backup-first shortcut, records-only clear (preserving accounts), and full reset',
+    (tester) async {
+      await accountRepo.createAccount(
+        name: '招商银行',
+        category: AssetCategory.liquid,
+        iconKey: 'cmb',
+        accentColor: 0xFFE60012,
+        initialBalanceCents: 100000,
+        initialDateKey: todayKey,
+      );
+
+      await pumpClearAssetApp(tester);
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+
+      // 1. Open clear dialog -> test backup-first shortcut
+      await scrollAndTap(tester, find.byKey(const Key('clear_data_tile')));
+      expect(find.text('清除记录 / 重置数据'), findsAtLeastNWidgets(2));
+      expect(find.byKey(const Key('clear_scope_records_only')), findsOneWidget);
+      expect(find.byKey(const Key('clear_scope_all_data')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('clear_data_backup_first_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('export_save_local_tile')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('export_save_local_tile')));
+      await tester.pumpAndSettle();
+      expect(fakeBackupPort.lastSavedLocally, isTrue);
+
+      // 2. Default option (records only): clears snapshots while preserving account
+      await scrollAndTap(tester, find.byKey(const Key('clear_data_tile')));
+      await tester.tap(find.byKey(const Key('clear_data_confirm_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('已清空历史快照与记录，现有账户已保留'), findsOneWidget);
+
+      var stats = await backupRepo.getCurrentDataStats();
+      expect(stats.accountCount, 1);
+      expect(stats.snapshotCount, 0);
+      expect(stats.editLogCount, 0);
+
+      // 3. Full reset option: clears accounts as well
+      await scrollAndTap(tester, find.byKey(const Key('clear_data_tile')));
+      await tester.tap(find.byKey(const Key('clear_scope_all_data')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('clear_data_confirm_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('已清空全部本地数据'), findsOneWidget);
+
+      stats = await backupRepo.getCurrentDataStats();
+      expect(stats.hasAnyData, isFalse);
+
+      // 4. Empty DB shows friendly snackbar instead of opening dialog
+      await scrollAndTap(tester, find.byKey(const Key('clear_data_tile')));
+      expect(find.text('当前暂无可清除的数据或记录'), findsOneWidget);
+      expect(find.byKey(const Key('clear_data_confirm_button')), findsNothing);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
 }

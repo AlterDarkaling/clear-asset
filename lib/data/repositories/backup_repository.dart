@@ -116,6 +116,37 @@ final class TabularImportResult {
   final int skippedConflictSnapshots;
 }
 
+/// Scope for destructive local data clearing initiated by the user.
+enum ClearDataScope {
+  /// Clears balance snapshots, edit logs, pay cycles, and cycle adjustments
+  /// while preserving all accounts and user preferences.
+  snapshotsAndLogsOnly,
+
+  /// Deletes every row across all 6 local SQLite tables (full reset).
+  allLocalData,
+}
+
+/// Live counts shown in the clear-data confirmation dialog.
+final class CurrentDataStats {
+  const CurrentDataStats({
+    required this.accountCount,
+    required this.snapshotCount,
+    required this.editLogCount,
+    required this.adjustmentCount,
+  });
+
+  final int accountCount;
+  final int snapshotCount;
+  final int editLogCount;
+  final int adjustmentCount;
+
+  bool get hasAnyData =>
+      accountCount > 0 ||
+      snapshotCount > 0 ||
+      editLogCount > 0 ||
+      adjustmentCount > 0;
+}
+
 /// Repository providing lossless JSON backup/restore across all 6 SQLite tables
 /// and UTF-8 BOM daily carry-forward CSV export.
 class BackupRepository {
@@ -259,18 +290,49 @@ class BackupRepository {
     return parsed.summary;
   }
 
+  /// Returns current record counts across accounts, snapshots, edit logs, and
+  /// pay-cycle adjustments for clear-data preview dialogs.
+  Future<CurrentDataStats> getCurrentDataStats() async {
+    return _db.transaction(() async {
+      final accountCount = (await _db.select(_db.accounts).get()).length;
+      final snapshotCount =
+          (await _db.select(_db.balanceSnapshots).get()).length;
+      final editLogCount =
+          (await _db.select(_db.balanceEditLogs).get()).length;
+      final adjustmentCount =
+          (await _db.select(_db.cycleAdjustments).get()).length;
+      return CurrentDataStats(
+        accountCount: accountCount,
+        snapshotCount: snapshotCount,
+        editLogCount: editLogCount,
+        adjustmentCount: adjustmentCount,
+      );
+    });
+  }
+
+  /// Atomically clears local history or resets all 6 tables per [scope].
+  Future<void> clearLocalData(ClearDataScope scope) async {
+    await _db.transaction(() => _deleteTables(scope));
+  }
+
+  Future<void> _deleteTables(ClearDataScope scope) async {
+    await _db.delete(_db.cycleAdjustments).go();
+    await _db.delete(_db.balanceEditLogs).go();
+    await _db.delete(_db.balanceSnapshots).go();
+    await _db.delete(_db.payCycles).go();
+    if (scope == ClearDataScope.allLocalData) {
+      await _db.delete(_db.accounts).go();
+      await _db.delete(_db.appSettings).go();
+    }
+  }
+
   /// Validates [rawJson] in memory and replaces all 6 SQLite tables inside a
   /// single atomic transaction.
   Future<void> restoreFromJson(String rawJson) async {
     final parsed = _parseAndValidate(rawJson);
 
     await _db.transaction(() async {
-      await _db.delete(_db.cycleAdjustments).go();
-      await _db.delete(_db.balanceEditLogs).go();
-      await _db.delete(_db.balanceSnapshots).go();
-      await _db.delete(_db.payCycles).go();
-      await _db.delete(_db.accounts).go();
-      await _db.delete(_db.appSettings).go();
+      await _deleteTables(ClearDataScope.allLocalData);
 
       await _db.batch((batch) {
         if (parsed.accounts.isNotEmpty) {

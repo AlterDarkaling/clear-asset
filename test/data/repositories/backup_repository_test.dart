@@ -698,5 +698,36 @@ void main() {
         expect(logs[2].note, '导入 · 钱迹账单');
       },
     );
+
+    test(
+      'getCurrentDataStats and clearLocalData support snapshotsAndLogsOnly vs allLocalData safely',
+      () async {
+        await seedRichDataset();
+
+        final stats = await backupRepo.getCurrentDataStats();
+        expect(stats.accountCount, 4);
+        expect(stats.snapshotCount, 7);
+        expect(stats.editLogCount, greaterThanOrEqualTo(7));
+        expect(stats.adjustmentCount, greaterThanOrEqualTo(2));
+        expect(stats.hasAnyData, isTrue);
+
+        // 1. Clear snapshots/logs only -> accounts & settings survive
+        await backupRepo.clearLocalData(ClearDataScope.snapshotsAndLogsOnly);
+        final afterRecordsClear = await backupRepo.getCurrentDataStats();
+        expect(afterRecordsClear.accountCount, 4);
+        expect(afterRecordsClear.snapshotCount, 0);
+        expect(afterRecordsClear.editLogCount, 0);
+        expect(afterRecordsClear.adjustmentCount, 0);
+        expect((await payCycleRepo.watchConfig().first).paydayDay, 10);
+        expect(await db.select(db.appSettings).get(), isNotEmpty);
+
+        // 2. Full reset -> all 6 tables wiped cleanly
+        await backupRepo.clearLocalData(ClearDataScope.allLocalData);
+        final afterFullClear = await backupRepo.getCurrentDataStats();
+        expect(afterFullClear.hasAnyData, isFalse);
+        expect(await db.select(db.payCycles).get(), isEmpty);
+        expect(await db.select(db.appSettings).get(), isEmpty);
+      },
+    );
   });
 }
