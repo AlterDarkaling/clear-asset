@@ -56,3 +56,9 @@ app.*.map.json
 /android/key.properties
 *.jks
 *.keystore
+
+# Agent handoff docs — local only, never commit
+/AGENTS.md
+/AGENT_OPERATIONS.md
+/.memory/
+/.antigravityignore
