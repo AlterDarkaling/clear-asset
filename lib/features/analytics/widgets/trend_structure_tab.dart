@@ -204,6 +204,11 @@ class _TrendLineChartCard extends StatelessWidget {
                     label: Text(item.displayName),
                     selected: item == range,
                     onSelected: (_) => onSelectRange(item),
+                    side: BorderSide(
+                      color: item == range
+                          ? theme.colorScheme.primary.withValues(alpha: 0.35)
+                          : semantic.cardBorder,
+                    ),
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),

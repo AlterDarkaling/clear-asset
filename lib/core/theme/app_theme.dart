@@ -57,8 +57,12 @@ final class AppTheme {
     final colorScheme = baseColorScheme.copyWith(
       primary: accent,
       onPrimary: Colors.white,
+      primaryContainer: accent.withValues(alpha: 0.14),
+      onPrimaryContainer: accent,
       secondary: accent,
       onSecondary: Colors.white,
+      secondaryContainer: accent.withValues(alpha: 0.14),
+      onSecondaryContainer: accent,
       surface: cardBackground,
       onSurface: textPrimary,
       onSurfaceVariant: textSecondary,

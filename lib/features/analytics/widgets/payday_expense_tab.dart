@@ -526,7 +526,7 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
             Text('设置发薪日周期', style: theme.textTheme.titleLarge),
           const SizedBox(height: 8),
           Text(
-            '无需逐笔记账，根据「已确认收入 − 流动净资产净增 = 推算支出」自动估算每个发薪周期的真实消费。',
+            '无需逐笔记账，根据「已确认收入 - 流动净资产净增 = 推算支出」自动估算每个发薪周期的真实消费。',
             style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
           ),
           const SizedBox(height: 18),
@@ -833,7 +833,7 @@ class _SpendingHeroCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '已确认收入 − 流动净资产净增 = 推算支出',
+                  '已确认收入 - 流动净资产净增 = 推算支出',
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -948,7 +948,7 @@ class _CycleAdjustmentsCard extends StatelessWidget {
                 key: const Key('add_adjustment_button'),
                 onPressed: onAdd,
                 icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('+ 补充记录'),
+                label: const Text('补充记录'),
               ),
             ],
           ),

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main, 'feat/**']
+    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -46,3 +47,27 @@ jobs:
           name: clearasset-android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: analyze-test-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: clearasset-android-apk
+          path: artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          APK_FILE="artifacts/ClearAsset-${TAG}-android.apk"
+          mv artifacts/app-release.apk "$APK_FILE"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "净界 ClearAsset ${TAG}" \
+            --generate-notes
