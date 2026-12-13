@@ -9,6 +9,7 @@ import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
 import 'package:clear_asset/data/repositories/snapshot_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/features/analytics/analytics_providers.dart';
 import 'package:clear_asset/features/analytics/analytics_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -600,6 +601,141 @@ void main() {
               .onPressed,
           isNotNull,
         );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'TrendStructureTab switches metrics (总资产) and time ranges (按月, 按年, 全部) without errors',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(tester);
+
+        await tester.tap(find.text('总资产').first);
+        await tester.pumpAndSettle();
+        expect(find.byType(LineChart), findsOneWidget);
+        expect(find.text('¥19,500.00'), findsAtLeastNWidgets(1));
+
+        for (final label in ['近7天', '按月', '按年', '全部']) {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+          expect(find.byType(LineChart), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'MonthlySummaryTab respects GainLossColorScheme.redUpGreenDown and inverts liability delta color',
+      (WidgetTester tester) async {
+        await seedMultiMonthPortfolio();
+        await pumpAnalytics(
+          tester,
+          colorScheme: GainLossColorScheme.redUpGreenDown,
+        );
+
+        await tester.tap(find.text('月度总结'));
+        await tester.pumpAndSettle();
+
+        final listFinder = find.byKey(const Key('monthly_summary_list'));
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('monthly_account_delta_card')),
+          listFinder,
+        );
+
+        final deltaCard = find.byKey(const Key('monthly_account_delta_card'));
+        final assetDeltaFinder = find.descendant(
+          of: deltaCard,
+          matching: find.text('+¥4,000.00'),
+        );
+        // 招行信用卡 increased from 2,000 to 2,500 (+¥500.00) while 沪深300基金 also gained +¥500.00;
+        // both appear in the delta card (fund first or liability second). Find both +¥500.00 texts.
+        final plus500Finder = find.descendant(
+          of: deltaCard,
+          matching: find.text('+¥500.00'),
+        );
+        expect(assetDeltaFinder, findsOneWidget);
+        expect(plus500Finder, findsNWidgets(2));
+
+        final element = tester.element(deltaCard);
+        final semantic = SemanticColors.of(element);
+        // In redUpGreenDown: positive == red, negative == green.
+        final assetDeltaText = tester.widget<Text>(assetDeltaFinder);
+        expect(assetDeltaText.style?.color, semantic.positive);
+
+        final colors500 = tester
+            .widgetList<Text>(plus500Finder)
+            .map((t) => t.style?.color)
+            .toList();
+        expect(colors500, containsAll([semantic.positive, semantic.negative]));
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'PaydayExpenseTab supports edit_cycle_start_button override, stale selectedCycleKey fallback, and fractional salary pre-fill',
+      (WidgetTester tester) async {
+        final now = DateTime(2026, 12, 12, 10, 0);
+        await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 1000000,
+          initialDateKey: '2026-12-01',
+          now: now,
+        );
+
+        // 1. Pre-save fractional salary while paydayEnabled == false to verify onboarding pre-fill.
+        await payCycleRepo.saveConfig(
+          const PaydayConfig(
+            paydayEnabled: false,
+            paydayDay: 10,
+            defaultSalaryCents: 1500050,
+          ),
+        );
+        await pumpAnalytics(tester);
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        final salaryField = tester.widget<TextField>(
+          find.byKey(const Key('default_salary_field')),
+        );
+        expect(salaryField.controller?.text, '15000.50');
+
+        // Enable payday and verify configured view renders.
+        await tester.tap(find.text('启用发薪周期推算'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('edit_cycle_start_button')), findsOneWidget);
+
+        // 2. Test edit_cycle_start_button -> showDatePicker -> overrideCycleStartDate to 2026-12-08.
+        await tester.tap(find.byKey(const Key('edit_cycle_start_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('8'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('12.08'), findsOneWidget);
+        final updatedCycle = await payCycleRepo.getCycle('2026-12');
+        expect(updatedCycle?.startDate, '2026-12-08');
+        expect(updatedCycle?.isManualOverride, isTrue);
+
+        // 3. Set a stale non-existent selectedCycleKeyProvider and verify no infinite spinner.
+        final container = ProviderScope.containerOf(
+          tester.element(find.byKey(const Key('payday_expense_list'))),
+        );
+        container.read(selectedCycleKeyProvider.notifier).select('2020-01');
+        await tester.pumpAndSettle();
+
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
+        expect(container.read(selectedCycleKeyProvider), isNull);
 
         await cleanupTreeAndDb(tester);
       },

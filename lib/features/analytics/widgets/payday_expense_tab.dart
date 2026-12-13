@@ -47,6 +47,7 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
         '${config.isLastDay}|${config.shiftWeekendToFriday}|$earliest';
     if (hasCurrent && _lastSyncedSignature == signature) return;
 
+    final repo = ref.read(payCycleRepositoryProvider);
     _syncingCycles = true;
     _lastSyncedSignature = signature;
     Future.microtask(() async {
@@ -56,7 +57,7 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
           config: config,
           existingCycles: cycles,
           earliestSnapshotDate: earliest,
-          repo: ref.read(payCycleRepositoryProvider),
+          repo: repo,
           service: service,
         );
       } finally {
@@ -114,6 +115,7 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
             onEnable: (newConfig) async {
               final repo = ref.read(payCycleRepositoryProvider);
               final service = ref.read(paydayExpenseServiceProvider);
+              final cycleNotifier = ref.read(selectedCycleKeyProvider.notifier);
               final earliest = ref
                   .read(valuationEngineProvider)
                   .earliestSnapshotDate(snapshots);
@@ -126,7 +128,8 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
                 repo: repo,
                 service: service,
               );
-              ref.read(selectedCycleKeyProvider.notifier).select(null);
+              if (!mounted) return;
+              cycleNotifier.select(null);
             },
           ),
         ],
@@ -148,14 +151,34 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
       service: service,
     );
     final targetKey = selectedCycleKey ?? currentCycleKey;
-    final activeCycle = cycles.cast<PayCycleRow?>().firstWhere(
+    PayCycleRow? foundCycle = cycles.cast<PayCycleRow?>().firstWhere(
           (c) => c!.cycleKey == targetKey,
           orElse: () => null,
         );
 
-    if (activeCycle == null) {
+    if (foundCycle == null && selectedCycleKey != null) {
+      foundCycle = cycles.cast<PayCycleRow?>().firstWhere(
+            (c) => c!.cycleKey == currentCycleKey,
+            orElse: () => null,
+          );
+      if (foundCycle == null && cycles.isNotEmpty) {
+        final eligible = cycles
+            .where((c) => !DateKey.isAfter(c.startDate, todayKey))
+            .toList(growable: false);
+        foundCycle = eligible.isNotEmpty ? eligible.last : cycles.last;
+      }
+      final cycleNotifier = ref.read(selectedCycleKeyProvider.notifier);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          cycleNotifier.select(null);
+        }
+      });
+    }
+
+    if (foundCycle == null) {
       return const Center(child: CircularProgressIndicator());
     }
+    final activeCycle = foundCycle;
 
     final report = service.evaluateCycle(
       cycle: activeCycle,
@@ -360,8 +383,14 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
     _shiftWeekend = widget.initialConfig.shiftWeekendToFriday;
     final salary = widget.initialConfig.defaultSalaryCents;
     _salaryController = TextEditingController(
-      text: salary != null && salary > 0 ? (salary ~/ 100).toString() : '',
+      text: salary != null && salary > 0 ? _formatEditableSalary(salary) : '',
     );
+  }
+
+  static String _formatEditableSalary(int cents) {
+    final yuan = cents ~/ 100;
+    final fen = cents.remainder(100).abs().toString().padLeft(2, '0');
+    return '$yuan.$fen';
   }
 
   @override

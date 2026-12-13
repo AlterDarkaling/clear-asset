@@ -310,6 +310,20 @@ String resolveCurrentCycleKey({
   final todayDt = DateKey.parse(todayKey);
   final thisMonthKey =
       '${todayDt.year.toString().padLeft(4, '0')}-${todayDt.month.toString().padLeft(2, '0')}';
+
+  // Check next month first in case weekend-to-Friday shift pulls next month's
+  // payday (e.g., 1st falling on Sat/Sun) into the current calendar month.
+  final nextMonthKey = offsetCycleKey(thisMonthKey, 1);
+  final nextParts = nextMonthKey.split('-');
+  final nextScheduledStart = service.computeScheduledStartDate(
+    year: int.parse(nextParts[0]),
+    month: int.parse(nextParts[1]),
+    config: config,
+  );
+  if (!DateKey.isAfter(nextScheduledStart, todayKey)) {
+    return nextMonthKey;
+  }
+
   final scheduledStart = service.computeScheduledStartDate(
     year: todayDt.year,
     month: todayDt.month,
