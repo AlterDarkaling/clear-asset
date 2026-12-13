@@ -457,7 +457,7 @@ void main() {
         // Configured view visible: cycle 12.10 – 01.09
         expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
         expect(find.textContaining('12.10'), findsOneWidget);
-        expect(find.text('已确认收入 − 流动净资产净增 = 推算支出'), findsOneWidget);
+        expect(find.text('已确认收入 - 流动净资产净增 = 推算支出'), findsOneWidget);
 
         // Before confirming salary: inflow = 0, liquid delta = +4,000 -> spending = -4,000 (triggers gentle negative banner)
         expect(
