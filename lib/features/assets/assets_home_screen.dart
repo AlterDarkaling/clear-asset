@@ -68,7 +68,12 @@ class AssetsHomeScreen extends ConsumerWidget {
 
     return ListView(
       key: const Key('assets_home_list'),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        12,
+        16,
+        112 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
         _HeroNetWorthCard(
           valuation: valuation,

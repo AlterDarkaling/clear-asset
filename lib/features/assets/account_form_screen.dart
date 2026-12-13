@@ -64,6 +64,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     super.dispose();
   }
 
+  void _showErrorSnackBar(String action, Object error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$action失败：$error')),
+    );
+  }
+
   int _resolveCurrentBalanceCents() {
     final existing = widget.existingAccount;
     if (existing == null) return 0;
@@ -161,6 +168,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
           Navigator.of(context).pop(AccountFormResult.updated);
         }
       }
+    } on Object catch (error) {
+      _showErrorSnackBar('保存', error);
     } finally {
       if (mounted) {
         setState(() => _submitting = false);
@@ -208,6 +217,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
       if (mounted) {
         Navigator.of(context).pop(AccountFormResult.archived);
       }
+    } on Object catch (error) {
+      _showErrorSnackBar('归档', error);
     } finally {
       if (mounted) {
         setState(() => _submitting = false);
@@ -248,6 +259,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
       if (mounted) {
         Navigator.of(context).pop(AccountFormResult.deleted);
       }
+    } on Object catch (error) {
+      _showErrorSnackBar('删除', error);
     } finally {
       if (mounted) {
         setState(() => _submitting = false);

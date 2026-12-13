@@ -114,6 +114,12 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
       if (mounted) {
         Navigator.of(context).pop();
       }
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('保存失败：$error')),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() {

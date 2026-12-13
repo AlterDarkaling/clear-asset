@@ -561,5 +561,285 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      'AssetsHomeScreen adds bottom safe-area inset to 112px list padding',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              todayKeyProvider.overrideWithValue(todayKey),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(bottom: 34),
+              ),
+              child: MaterialApp(
+                theme: AppTheme.light(GainLossColorScheme.greenUpRedDown),
+                home: const NavigationShell(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollView = tester.widget<ListView>(
+          find.byKey(const Key('assets_home_list')),
+        );
+        final resolvedPadding = scrollView.padding! as EdgeInsets;
+        expect(resolvedPadding.bottom, 146);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'BalanceEditSheet and AccountFormScreen show validation errors for invalid money and empty name',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        // BalanceEditSheet invalid money (>2 decimals and negative)
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '12.345',
+        );
+        await tester.tap(find.byKey(const Key('balance_save_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(BalanceEditSheet), findsOneWidget);
+        expect(find.text('请输入有效金额（非负且最多两位小数）'), findsOneWidget);
+
+        // Navigate to AccountFormScreen via 编辑账户 and test empty name
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('account_name_field')),
+          '   ',
+        );
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_save_button')),
+          formScrollable,
+        );
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('account_name_field')),
+          -200,
+          scrollable: formScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('请输入账户名称'), findsOneWidget);
+
+        // Close edit form and test invalid initial balance in create mode
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        Navigator.of(
+          tester.element(find.byType(BalanceEditSheet)),
+        ).pop();
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('add_account_button')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('account_name_field')),
+          '测试账户',
+        );
+        await tester.enterText(
+          find.byKey(const Key('account_initial_balance_field')),
+          '-50',
+        );
+        final createScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_save_button')),
+          createScrollable,
+        );
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('account_initial_balance_field')),
+          -200,
+          scrollable: createScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('请输入有效金额（非负且最多两位小数）'), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Archiving a zero-balance account shows "确认归档" and archives it cleanly',
+      (WidgetTester tester) async {
+        await accountRepo.createAccount(
+          name: '零余额卡',
+          category: AssetCategory.liquid,
+          iconKey: 'bank_card',
+          accentColor: 0xFF2563EB,
+          initialBalanceCents: 0,
+          now: DateTime(2026, 12, 12, 9, 0),
+        );
+        await pumpShell(tester);
+
+        await tester.tap(find.text('零余额卡'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_archive_button')),
+          formScrollable,
+        );
+
+        expect(find.text('确认归档'), findsOneWidget);
+        expect(find.text('清零并归档'), findsNothing);
+
+        await tester.tap(find.text('确认归档'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsNothing);
+        expect(find.text('零余额卡'), findsNothing);
+
+        final accounts = await accountRepo.getAllAccounts();
+        expect(accounts.single.isArchived, isTrue);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Canceling category-change warning dialog and archive dialog does not mutate DB',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('edit_account_button')));
+        await tester.pumpAndSettle();
+
+        // Change category and cancel warning dialog
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('category_selector')),
+            matching: find.text('投资理财'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final formScrollable = find
+            .descendant(
+              of: find.byKey(const Key('account_form_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_save_button')),
+          formScrollable,
+        );
+
+        expect(
+          find.text('修改账户大类将按新分类重新计算该账户的历史结构占比与净资产，是否继续？'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+
+        // Still on AccountFormScreen; DB category unchanged
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+        var cmb = (await accountRepo.getAllAccounts())
+            .firstWhere((a) => a.name == '招商银行');
+        expect(cmb.category, AssetCategory.liquid.storageValue);
+
+        // Open archive dialog and cancel it
+        await scrollAndTap(
+          tester,
+          find.byKey(const Key('account_archive_button')),
+          formScrollable,
+        );
+        expect(find.text('清零并归档'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+        cmb = (await accountRepo.getAllAccounts())
+            .firstWhere((a) => a.name == '招商银行');
+        expect(cmb.isArchived, isFalse);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Tapping empty-state "添加第一个账户" CTA opens AccountFormScreen',
+      (WidgetTester tester) async {
+        await pumpShell(tester);
+
+        expect(find.text('暂无活跃账户'), findsOneWidget);
+        await tester.tap(find.text('添加第一个账户'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountFormScreen), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'Repository write failures show SnackBar instead of unhandled async error',
+      (WidgetTester tester) async {
+        await seedSamplePortfolio();
+        await pumpShell(tester);
+
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        // Close DB to force repository write failure on save
+        dbClosed = true;
+        await tester.runAsync(() => db.close());
+
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '19000.00',
+        );
+        await tester.tap(find.byKey(const Key('balance_save_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(BalanceEditSheet), findsOneWidget);
+        expect(find.textContaining('保存失败：'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 1));
+      },
+    );
   });
 }
