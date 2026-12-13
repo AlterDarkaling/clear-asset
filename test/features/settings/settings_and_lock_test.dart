@@ -560,6 +560,73 @@ void main() {
   );
 
   testWidgets(
+    'ImportWizardScreen unchecks unassigned Qianji rows by default, hides Mode B banner, and shows snapshot preview',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await pumpClearAssetApp(tester, today: '2026-12-13');
+
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+
+      fakeBackupPort.nextPickedFile = PickedFileData(
+        fileName: 'qianji_mixed_unassigned.csv',
+        bytes: Uint8List.fromList(
+          utf8.encode(
+            '时间,分类,类型,金额,账户1,账户2,备注\n'
+            '2026-12-12 15:00:00,其它,支出,100.00,固定收益,,平账(400.0 ~ 0.0)\n'
+            '2024-04-26 19:29:02,餐饮,支出,25.00,,,外卖\n',
+          ),
+        ),
+      );
+
+      final settingsScrollable = find
+          .descendant(
+            of: find.byKey(const Key('settings_list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('import_tabular_tile')),
+        scrollable: settingsScrollable,
+      );
+      expect(find.byType(ImportWizardScreen), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('pick_tabular_file_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('账户映射与预览 (1/2)'), findsOneWidget);
+      expect(find.text('固定收益'), findsOneWidget);
+      expect(find.text('未指定账户'), findsOneWidget);
+      expect(find.textContaining('快照预览：2026-12-12 余额 ¥0.00'), findsOneWidget);
+      expect(find.textContaining('原账单未填账户名，默认跳过'), findsOneWidget);
+      // Mode B caveat banner stays hidden because only the unchecked unassigned account is Mode B.
+      expect(find.textContaining('当前为流水账单，按自然日归并后通过基准日余额倒推历史快照'), findsNothing);
+
+      final wizardScrollable = find
+          .descendant(
+            of: find.byKey(const Key('import_wizard_list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('confirm_tabular_import_button')),
+        scrollable: wizardScrollable,
+      );
+      expect(find.byType(ImportWizardScreen), findsNothing);
+
+      final accounts = await tester.runAsync(accountRepo.getAllAccounts);
+      expect(accounts?.map((a) => a.name).toList(), ['固定收益']);
+      expect(accounts?.single.category, 'investment');
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
     'ArchivedAccountsScreen renders cleanly without horizontal overflow on 360x780 narrow viewport',
     (tester) async {
       tester.view.physicalSize = const Size(360, 780);

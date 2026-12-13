@@ -112,5 +112,49 @@ void main() {
       expect(overwriteLog.previousCents, 100000);
       expect(overwriteLog.note, '导入 · 银行卡对账单');
     });
+
+    test('uses ImportedDaySnapshot.previousBalanceCents for first snapshot log only', () async {
+      final res = await backupRepo.importAccountSnapshots(
+        plans: const [
+          AccountImportPlan(
+            existingAccountId: null,
+            newAccountName: '固定收益',
+            category: AssetCategory.investment,
+            iconKey: 'fixed_income',
+            accentColor: 0xFF4F46E5,
+            snapshots: [
+              ImportedDaySnapshot(
+                dateKey: '2026-12-10',
+                balanceCents: 0,
+                previousBalanceCents: 40000,
+              ),
+              ImportedDaySnapshot(
+                dateKey: '2026-12-12',
+                balanceCents: 25000,
+                previousBalanceCents: 99999,
+              ),
+            ],
+          ),
+        ],
+        conflictPolicy: ImportConflictPolicy.fillEmptyDatesOnly,
+        sourceLabel: '钱迹账单',
+        todayKey: '2026-12-13',
+        now: DateTime(2026, 12, 13, 12),
+      );
+
+      expect(res.createdAccounts, 1);
+      expect(res.writtenSnapshots, 2);
+
+      final logs = await db.select(db.balanceEditLogs).get()
+        ..sort((a, b) => a.recordDate.compareTo(b.recordDate));
+      expect(logs.length, 2);
+      expect(logs[0].recordDate, '2026-12-10');
+      expect(logs[0].previousCents, 40000);
+      expect(logs[0].newCents, 0);
+      expect(logs[1].recordDate, '2026-12-12');
+      // Uses latestPriorBalance (0) instead of previousBalanceCents once prior exists
+      expect(logs[1].previousCents, 0);
+      expect(logs[1].newCents, 25000);
+    });
   });
 }

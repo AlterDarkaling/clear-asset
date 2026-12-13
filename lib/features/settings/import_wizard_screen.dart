@@ -74,6 +74,8 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
           item.account.name.trim().toLowerCase(): item,
       };
 
+      final hasNamedAccounts =
+          parsed.accounts.any((a) => !a.isUnassignedAccount);
       final nextDrafts = <_AccountMappingDraft>[];
       for (final account in parsed.accounts) {
         final matched =
@@ -87,7 +89,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
         nextDrafts.add(
           _AccountMappingDraft(
             source: account,
-            included: true,
+            included: !(account.isUnassignedAccount && hasNamedAccounts),
             targetAccountId: matched?.account.id,
             category: matched?.category ?? account.suggestedCategory,
             anchorController: TextEditingController(text: initialAnchorText),
@@ -278,7 +280,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
               semantic: semantic,
               theme: theme,
             ),
-            if (_parsedFile!.isModeB) ...[
+            if (_drafts.any((d) => d.included && d.source.isModeB)) ...[
               const SizedBox(height: 12),
               _ModeBCaveatBanner(semantic: semantic, theme: theme),
             ],
@@ -652,7 +654,27 @@ class _AccountMappingCard extends StatelessWidget {
               ),
             ],
           ),
+          if (draft.source.isUnassignedAccount && !draft.included) ...[
+            const SizedBox(height: 6),
+            Text(
+              '原账单未填账户名，默认跳过；勾选后可按流水倒推导入',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
           if (draft.included) ...[
+            if (!isModeB && draft.source.homogeneousSnapshots.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                draft.source.homogeneousSnapshots.length == 1
+                    ? '快照预览：${draft.source.homogeneousSnapshots.first.dateKey} '
+                        '余额 ${MoneyParser.formatCents(draft.source.homogeneousSnapshots.first.balanceCents)}'
+                    : '快照预览：首日 '
+                        '${MoneyParser.formatCents(draft.source.homogeneousSnapshots.first.balanceCents)}'
+                        ' → 最新 '
+                        '${MoneyParser.formatCents(draft.source.homogeneousSnapshots.last.balanceCents)}',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
             const SizedBox(height: 10),
             DropdownButtonFormField<String?>(
               initialValue: draft.targetAccountId,

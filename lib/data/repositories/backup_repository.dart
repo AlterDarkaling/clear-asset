@@ -492,9 +492,9 @@ class BackupRepository {
           () => <String, int>{},
         );
 
-        final deduped = <String, int>{
+        final deduped = <String, ImportedDaySnapshot>{
           for (final s in plan.snapshots)
-            if (s.balanceCents >= 0) s.dateKey: s.balanceCents,
+            if (s.balanceCents >= 0) s.dateKey: s,
         };
         final sortedDates = deduped.keys.toList()..sort();
 
@@ -503,7 +503,8 @@ class BackupRepository {
           if (DateKey.isAfter(dateKey, effectiveTodayKey)) {
             continue;
           }
-          final nextCents = deduped[dateKey]!;
+          final snapshot = deduped[dateKey]!;
+          final nextCents = snapshot.balanceCents;
           final pair = (targetAccountId, dateKey);
           final existingSameDay = existingBalanceByPair[pair];
 
@@ -518,7 +519,7 @@ class BackupRepository {
             previousCents = existingSameDay;
           } else {
             var latestPriorDate = '';
-            var latestPriorBalance = 0;
+            int? latestPriorBalance;
             for (final entry in accountTimeline.entries) {
               if (entry.key.compareTo(dateKey) < 0 &&
                   entry.key.compareTo(latestPriorDate) > 0) {
@@ -526,7 +527,11 @@ class BackupRepository {
                 latestPriorBalance = entry.value;
               }
             }
-            previousCents = latestPriorBalance;
+            previousCents = latestPriorBalance ??
+                (snapshot.previousBalanceCents != null &&
+                        snapshot.previousBalanceCents! >= 0
+                    ? snapshot.previousBalanceCents!
+                    : 0);
           }
 
           await _db.into(_db.balanceSnapshots).insertOnConflictUpdate(

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
+import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/services/tabular_import_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -233,7 +234,11 @@ void main() {
       expect(
         lqt.homogeneousSnapshots,
         const [
-          ImportedDaySnapshot(dateKey: '2026-12-08', balanceCents: 23100),
+          ImportedDaySnapshot(
+            dateKey: '2026-12-08',
+            balanceCents: 23100,
+            previousBalanceCents: 47000,
+          ),
           ImportedDaySnapshot(dateKey: '2026-12-10', balanceCents: 22100),
         ],
       );
@@ -269,6 +274,122 @@ void main() {
           ImportedDaySnapshot(dateKey: '2026-12-10', balanceCents: 23600),
         ],
       );
+    });
+
+    test('Qianji bill reconciles negative liability 平账 and repayments as positive debt snapshots', () {
+      const qianjiCsv = '时间,分类,类型,金额,账户1,账户2,备注\n'
+          '2026-12-05 15:46:14,其它,收入,1579.00,花呗,,平账(-1690.0 ~ -111.0)\n'
+          '2026-08-05 10:42:55,其它,还款,2819.00,支付宝,花呗,\n'
+          '2026-07-23 11:12:00,其它,支出,2819.00,花呗,,平账(0.0 ~ -2819.0)\n'
+          '2026-05-05 16:13:46,其它,还款,445.00,花嫁,花呗,\n'
+          '2026-04-07 14:53:57,其它,还款,448.00,支付宝,花呗,\n'
+          '2026-03-05 19:44:41,其它,收入,1307.00,花呗,,平账(-2200.0 ~ -893.0)\n';
+
+      final parsed = service.parseFile(
+        fileName: 'qianji_liability.csv',
+        bytes: utf8Bytes(qianjiCsv),
+        todayKey: todayKey,
+      );
+
+      final huabei = parsed.accounts.singleWhere((a) => a.sourceName == '花呗');
+      expect(huabei.isModeB, isFalse);
+      expect(huabei.suggestedCategory, AssetCategory.liability);
+      expect(
+        huabei.homogeneousSnapshots,
+        const [
+          ImportedDaySnapshot(
+            dateKey: '2026-03-05',
+            balanceCents: 89300,
+            previousBalanceCents: 220000,
+          ),
+          ImportedDaySnapshot(dateKey: '2026-04-07', balanceCents: 44500),
+          ImportedDaySnapshot(dateKey: '2026-05-05', balanceCents: 0),
+          ImportedDaySnapshot(dateKey: '2026-07-23', balanceCents: 281900),
+          ImportedDaySnapshot(dateKey: '2026-08-05', balanceCents: 0),
+          ImportedDaySnapshot(dateKey: '2026-12-05', balanceCents: 11100),
+        ],
+      );
+    });
+
+    test('Qianji bill auto-detects custom-named liability accounts from negative 平账', () {
+      const qianjiCsv = '时间,分类,类型,金额,账户1,账户2,备注\n'
+          '2026-12-05 10:00:00,其它,支出,500.00,小白卡,,平账(0.0 ~ -500.0)\n';
+
+      final parsed = service.parseFile(
+        fileName: 'qianji_custom_liability.csv',
+        bytes: utf8Bytes(qianjiCsv),
+        todayKey: todayKey,
+      );
+
+      final card = parsed.accounts.singleWhere((a) => a.sourceName == '小白卡');
+      expect(card.isModeB, isFalse);
+      expect(card.suggestedCategory, AssetCategory.liability);
+      expect(card.suggestedIconKey, 'credit_card');
+      expect(
+        card.homogeneousSnapshots,
+        const [
+          ImportedDaySnapshot(
+            dateKey: '2026-12-05',
+            balanceCents: 50000,
+            previousBalanceCents: 0,
+          ),
+        ],
+      );
+    });
+
+    test('Qianji bill isolates empty 账户1 rows as unassigned and places them last', () {
+      const qianjiCsv = '时间,分类,类型,金额,账户1,账户2,备注\n'
+          '2026-12-10 12:00:00,其它,支出,100.00,微信零钱通,,平账(300.0 ~ 200.0)\n'
+          '2024-04-26 19:29:02,餐饮,支出,25.00,,,外卖\n';
+
+      final parsed = service.parseFile(
+        fileName: 'qianji_unassigned.csv',
+        bytes: utf8Bytes(qianjiCsv),
+        todayKey: todayKey,
+      );
+
+      expect(parsed.accounts.length, 2);
+      expect(parsed.accounts.first.sourceName, '微信零钱通');
+      expect(parsed.accounts.first.isUnassignedAccount, isFalse);
+      expect(parsed.accounts.last.sourceName, '未指定账户');
+      expect(parsed.accounts.last.isUnassignedAccount, isTrue);
+      expect(parsed.accounts.last.isModeB, isTrue);
+    });
+
+    test('Qianji bill preserves chronological closing balance for same-second reverse-ordered rows', () {
+      const qianjiCsv = '时间,分类,类型,金额,账户1,账户2,备注\n'
+          '2026-12-10 12:00:00,其它,支出,50.00,支付宝,,平账(200.0 ~ 150.0)\n'
+          '2026-12-10 12:00:00,其它,收入,100.00,支付宝,,平账(100.0 ~ 200.0)\n'
+          '2026-12-09 10:00:00,其它,收入,100.00,支付宝,,平账(0.0 ~ 100.0)\n';
+
+      final parsed = service.parseFile(
+        fileName: 'qianji_same_second_desc.csv',
+        bytes: utf8Bytes(qianjiCsv),
+        todayKey: todayKey,
+      );
+
+      final alipay = parsed.accounts.singleWhere((a) => a.sourceName == '支付宝');
+      expect(
+        alipay.homogeneousSnapshots,
+        const [
+          ImportedDaySnapshot(
+            dateKey: '2026-12-09',
+            balanceCents: 10000,
+            previousBalanceCents: 0,
+          ),
+          ImportedDaySnapshot(dateKey: '2026-12-10', balanceCents: 15000),
+        ],
+      );
+    });
+
+    test('AccountIconRegistry maps 固定收益 and 龙卡通 accurately', () {
+      final fixedIncome = AccountIconRegistry.inferPresetForName('固定收益');
+      expect(fixedIncome.iconKey, 'fixed_income');
+      expect(fixedIncome.defaultCategory, AssetCategory.investment);
+
+      final longKaTong = AccountIconRegistry.inferPresetForName('龙卡通');
+      expect(longKaTong.iconKey, 'ccb');
+      expect(longKaTong.defaultCategory, AssetCategory.liquid);
     });
   });
 }
