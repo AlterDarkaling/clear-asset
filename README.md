@@ -179,7 +179,7 @@ flutter pub get
 # 3. 生成 Drift 数据库代码
 dart run build_runner build --delete-conflicting-outputs
 
-# 4. 静态检查与全量测试（169 项单元/组件/端到端测试）
+# 4. 静态检查与全量测试（171 项单元/组件/端到端测试）
 flutter analyze
 flutter test
 
