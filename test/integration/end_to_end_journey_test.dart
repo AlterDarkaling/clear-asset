@@ -333,7 +333,6 @@ void main() {
         scrollable: paydayScrollable,
       );
 
-      expect(find.byKey(const Key('confirm_salary_button')), findsOneWidget);
       await scrollAndTap(
         tester,
         find.byKey(const Key('confirm_salary_button')),

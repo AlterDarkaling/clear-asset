@@ -392,6 +392,112 @@ final class ValuationEngine {
         .toList(growable: false);
   }
 
+  /// Computes net-worth changes since the previous recorded snapshot date
+  /// (`prevDate < latestDate`) and since month-start (`prevMonthEnd`, or
+  /// earliest snapshot date during the first tracked month).
+  ///
+  /// Strictly operates in integer cents (`int`) and never calls `DateTime.now()`.
+  RecentBalanceComparison computeRecentComparison({
+    required List<AccountRow> accounts,
+    required List<BalanceSnapshotRow> snapshots,
+    required String todayKey,
+    bool includeExcluded = false,
+  }) {
+    DateKey.parse(todayKey);
+    final eligibleDatesSet = <String>{};
+    for (final row in snapshots) {
+      if (row.recordDate.compareTo(todayKey) <= 0) {
+        eligibleDatesSet.add(row.recordDate);
+      }
+    }
+    if (eligibleDatesSet.isEmpty) {
+      return const RecentBalanceComparison();
+    }
+
+    final eligibleDates = eligibleDatesSet.toList()..sort();
+    final latestDate = eligibleDates.last;
+    final index = SnapshotIndex.fromSnapshots(snapshots);
+    final parsedAccounts = _parseAccounts(accounts);
+    final endNetWorthCents = index
+        ._evaluateParsed(
+          latestDate,
+          parsedAccounts,
+          includeExcluded: includeExcluded,
+        )
+        .netWorthCents;
+
+    BalanceComparisonPeriod? sinceLastRecord;
+    if (eligibleDates.length >= 2) {
+      final prevDate = eligibleDates[eligibleDates.length - 2];
+      final startNetWorthCents = index
+          ._evaluateParsed(
+            prevDate,
+            parsedAccounts,
+            includeExcluded: includeExcluded,
+          )
+          .netWorthCents;
+      final elapsedDays = DateKey.daysBetween(prevDate, latestDate);
+      final deltaCents = endNetWorthCents - startNetWorthCents;
+      sinceLastRecord = BalanceComparisonPeriod(
+        startRefDate: prevDate,
+        endRefDate: latestDate,
+        elapsedDays: elapsedDays,
+        startNetWorthCents: startNetWorthCents,
+        endNetWorthCents: endNetWorthCents,
+        deltaCents: deltaCents,
+        dailyAverageDeltaCents: deltaCents ~/ elapsedDays,
+      );
+    }
+
+    BalanceComparisonPeriod? sinceMonthStart;
+    final latestDt = DateKey.parse(latestDate);
+    final prevMonthEnd = DateKey.addDays(
+      DateKey.format(DateTime(latestDt.year, latestDt.month, 1)),
+      -1,
+    );
+    final earliestDate = eligibleDates.first;
+    final String? monthStartRef;
+    final bool isFirstMonthFallback;
+    if (earliestDate.compareTo(prevMonthEnd) <= 0) {
+      monthStartRef = prevMonthEnd;
+      isFirstMonthFallback = false;
+    } else if (earliestDate.compareTo(latestDate) < 0) {
+      monthStartRef = earliestDate;
+      isFirstMonthFallback = true;
+    } else {
+      monthStartRef = null;
+      isFirstMonthFallback = false;
+    }
+
+    if (monthStartRef != null) {
+      final startNetWorthCents = index
+          ._evaluateParsed(
+            monthStartRef,
+            parsedAccounts,
+            includeExcluded: includeExcluded,
+          )
+          .netWorthCents;
+      final elapsedDays = DateKey.daysBetween(monthStartRef, latestDate);
+      final deltaCents = endNetWorthCents - startNetWorthCents;
+      sinceMonthStart = BalanceComparisonPeriod(
+        startRefDate: monthStartRef,
+        endRefDate: latestDate,
+        elapsedDays: elapsedDays,
+        startNetWorthCents: startNetWorthCents,
+        endNetWorthCents: endNetWorthCents,
+        deltaCents: deltaCents,
+        dailyAverageDeltaCents: deltaCents ~/ elapsedDays,
+        isFirstMonthFallback: isFirstMonthFallback,
+      );
+    }
+
+    return RecentBalanceComparison(
+      latestDateKey: latestDate,
+      sinceLastRecord: sinceLastRecord,
+      sinceMonthStart: sinceMonthStart,
+    );
+  }
+
   static List<String> _sampleDateKeys({
     required TrendRange range,
     required String earliest,

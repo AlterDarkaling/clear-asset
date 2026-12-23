@@ -23,9 +23,29 @@ class PaydayExpenseTab extends ConsumerStatefulWidget {
 }
 
 class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
+  final ScrollController _scrollController = ScrollController();
+  bool? _lastPaydayEnabled;
   bool _syncingCycles = false;
   String? _lastSyncedSignature;
   Object? _cycleSyncError;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _resetScrollIfModeChanged(bool paydayEnabled) {
+    final prev = _lastPaydayEnabled;
+    _lastPaydayEnabled = paydayEnabled;
+    if (prev != null && prev != paydayEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController.hasClients) {
+          _scrollController.jumpTo(0);
+        }
+      });
+    }
+  }
 
   void _retryCycleSync() {
     setState(() {
@@ -138,12 +158,27 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
     }
 
     final bottomPad = 112 + MediaQuery.paddingOf(context).bottom;
+    _resetScrollIfModeChanged(config.paydayEnabled);
+    final recentComparison =
+        ref.read(valuationEngineProvider).computeRecentComparison(
+              accounts: accounts,
+              snapshots: snapshots,
+              todayKey: todayKey,
+            );
 
     if (!config.paydayEnabled) {
       return ListView(
         key: const Key('payday_expense_list'),
+        controller: _scrollController,
         padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
         children: [
+          if (!recentComparison.isEmpty) ...[
+            _RecentBalanceChangesCard(
+              comparison: recentComparison,
+              masked: masked,
+            ),
+            const SizedBox(height: 16),
+          ],
           _PaydayOnboardingCard(
             initialConfig: config,
             onEnable: (newConfig) async {
@@ -226,8 +261,16 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
       }
       return ListView(
         key: const Key('payday_expense_list'),
+        controller: _scrollController,
         padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
         children: [
+          if (!recentComparison.isEmpty) ...[
+            _RecentBalanceChangesCard(
+              comparison: recentComparison,
+              masked: masked,
+            ),
+            const SizedBox(height: 16),
+          ],
           _CycleSyncErrorCard(
             error: resolveError,
             onRetry: _retryCycleSync,
@@ -268,8 +311,16 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
 
     return ListView(
       key: const Key('payday_expense_list'),
+      controller: _scrollController,
       padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
       children: [
+        if (!recentComparison.isEmpty) ...[
+          _RecentBalanceChangesCard(
+            comparison: recentComparison,
+            masked: masked,
+          ),
+          const SizedBox(height: 16),
+        ],
         if (resolveError != null && !hasCurrent) ...[
           _CycleSyncErrorCard(
             error: resolveError,
@@ -1426,6 +1477,184 @@ class _CycleSyncErrorCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _RecentBalanceChangesCard extends StatelessWidget {
+  const _RecentBalanceChangesCard({
+    required this.comparison,
+    required this.masked,
+  });
+
+  final RecentBalanceComparison comparison;
+  final bool masked;
+
+  static String _formatShortRange(String startKey, String endKey) {
+    final sameYear = startKey.substring(0, 4) == endKey.substring(0, 4);
+    final startLabel = sameYear ? startKey.substring(5) : startKey.substring(2);
+    final endLabel = sameYear ? endKey.substring(5) : endKey.substring(2);
+    return '$startLabel → $endLabel';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    final sinceLast = comparison.sinceLastRecord;
+    final sinceMonth = comparison.sinceMonthStart;
+
+    return Container(
+      key: const Key('recent_balance_changes_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: semantic.cardBackground,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: semantic.cardBorder, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '账面变化',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (sinceLast != null) ...[
+            const SizedBox(height: 12),
+            _BalanceComparisonRow(
+              rowKey: const Key('recent_change_since_last'),
+              title: '距上次记账',
+              subtitle:
+                  '${_formatShortRange(sinceLast.startRefDate, sinceLast.endRefDate)} · ${sinceLast.elapsedDays}天',
+              period: sinceLast,
+              masked: masked,
+              theme: theme,
+              semantic: semantic,
+            ),
+          ],
+          if (sinceLast != null && sinceMonth != null) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: semantic.cardBorder,
+              ),
+            ),
+          ] else if (sinceLast == null && sinceMonth != null) ...[
+            const SizedBox(height: 12),
+          ],
+          if (sinceMonth != null)
+            _BalanceComparisonRow(
+              rowKey: const Key('recent_change_since_month_start'),
+              title: '月初至今',
+              subtitle: sinceMonth.isFirstMonthFallback
+                  ? '首月起 · ${sinceMonth.elapsedDays}天'
+                  : '${sinceMonth.elapsedDays}天',
+              period: sinceMonth,
+              masked: masked,
+              theme: theme,
+              semantic: semantic,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BalanceComparisonRow extends StatelessWidget {
+  const _BalanceComparisonRow({
+    required this.rowKey,
+    required this.title,
+    required this.subtitle,
+    required this.period,
+    required this.masked,
+    required this.theme,
+    required this.semantic,
+  });
+
+  final Key rowKey;
+  final String title;
+  final String subtitle;
+  final BalanceComparisonPeriod period;
+  final bool masked;
+  final ThemeData theme;
+  final SemanticColors semantic;
+
+  @override
+  Widget build(BuildContext context) {
+    final deltaColor = period.deltaCents > 0
+        ? semantic.positive
+        : period.deltaCents < 0
+            ? semantic.negative
+            : theme.colorScheme.onSurfaceVariant;
+    final dailyColor = period.dailyAverageDeltaCents > 0
+        ? semantic.positive
+        : period.dailyAverageDeltaCents < 0
+            ? semantic.negative
+            : theme.colorScheme.onSurfaceVariant;
+
+    return Row(
+      key: rowKey,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodySmall,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            AmountText(
+              period.deltaCents,
+              masked: masked,
+              showPlusSign: true,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: deltaColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '日均 ',
+                  style: theme.textTheme.bodySmall,
+                ),
+                AmountText(
+                  period.dailyAverageDeltaCents,
+                  masked: masked,
+                  showPlusSign: true,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: dailyColor,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

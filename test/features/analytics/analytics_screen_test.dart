@@ -451,7 +451,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('启用发薪周期推算'));
+        final enableBtn = find.text('启用发薪周期推算');
+        await scrollUntilFound(
+          tester,
+          enableBtn,
+          find.byKey(const Key('payday_expense_list')),
+        );
+        await tester.tap(enableBtn);
         await tester.pumpAndSettle();
 
         // Configured view visible: cycle 12.10 – 01.09
@@ -465,8 +471,13 @@ void main() {
           findsOneWidget,
         );
 
-        // 1-tap salary confirm button visible
+        // 1-tap salary confirm button visible (may sit just below 600px test fold)
         final confirmBtn = find.byKey(const Key('confirm_salary_button'));
+        await scrollUntilFound(
+          tester,
+          confirmBtn,
+          find.byKey(const Key('payday_expense_list')),
+        );
         expect(confirmBtn, findsOneWidget);
         expect(find.textContaining('一键确认本月工资'), findsOneWidget);
 
@@ -476,6 +487,17 @@ void main() {
         // After confirming 8,000 salary: 8,000 - 4,000 = 4,000.00 spending, 50.0% savings rate!
         expect(find.byKey(const Key('confirm_salary_button')), findsNothing);
         expect(find.byKey(const Key('negative_spending_banner')), findsNothing);
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('payday_spending_hero_card')),
+          -250,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('payday_expense_list')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
         expect(find.text('¥4,000.00'), findsAtLeastNWidgets(1));
         expect(find.textContaining('50.0%'), findsOneWidget);
 
@@ -709,7 +731,13 @@ void main() {
         expect(salaryField.controller?.text, '15000.50');
 
         // Enable payday and verify configured view renders.
-        await tester.tap(find.text('启用发薪周期推算'));
+        final enableBtn = find.text('启用发薪周期推算');
+        await scrollUntilFound(
+          tester,
+          enableBtn,
+          find.byKey(const Key('payday_expense_list')),
+        );
+        await tester.tap(enableBtn);
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('edit_cycle_start_button')), findsOneWidget);
 
@@ -1150,6 +1178,93 @@ void main() {
           const BorderRadius.vertical(bottom: Radius.circular(6)),
         );
         expect(decRod.color, semantic.negative);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'PaydayExpenseTab displays 账面变化 card with signed deltas even before payday is enabled, respects privacy masking, and fits 360x780',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final cashId = await accountRepo.createAccount(
+          name: '现金',
+          category: AssetCategory.liquid,
+          iconKey: 'cash',
+          accentColor: 0xFF10B981,
+          initialBalanceCents: 200000, // 2,000 on Nov 30
+          initialDateKey: '2026-11-30',
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: cashId,
+          recordDate: '2026-12-07',
+          balanceCents: 119200, // 1,192 on Dec 7
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: cashId,
+          recordDate: '2026-12-12',
+          balanceCents: 85000, // 850 on Dec 12 (todayKey)
+        );
+
+        await pumpAnalytics(tester);
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        final card = find.byKey(const Key('recent_balance_changes_card'));
+        expect(card, findsOneWidget);
+        expect(find.text('账面变化'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('recent_change_since_last')),
+            matching: find.text('12-07 → 12-12 · 5天'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('recent_change_since_last')),
+            matching: find.text('-¥342.00'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('recent_change_since_last')),
+            matching: find.text('-¥68.40'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('recent_change_since_month_start')),
+            matching: find.text('12天'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('recent_change_since_month_start')),
+            matching: find.text('-¥1,150.00'),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+
+        // Toggle privacy eye mask -> amounts replaced with ••••••
+        await tester.tap(find.byKey(const Key('analytics_eye_toggle_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('-¥342.00'), findsNothing);
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text(AmountText.maskedPlaceholder),
+          ),
+          findsNWidgets(4),
+        );
 
         await cleanupTreeAndDb(tester);
       },

@@ -874,5 +874,96 @@ void main() {
         expect(rankWithExcluded.last.includeInTotal, isTrue);
       },
     );
+
+    test(
+      'computeRecentComparison computes since-last-record and month-start deltas, excludes future dates & excluded accounts, and handles first-month fallback',
+      () {
+        final accounts = [
+          _account(id: 'cash', name: '现金', category: AssetCategory.liquid),
+          _account(
+            id: 'fund',
+            name: '基金',
+            category: AssetCategory.investment,
+            includeInTotal: false,
+          ),
+        ];
+
+        // 0 or 1 snapshot date -> empty comparison.
+        expect(
+          engine
+              .computeRecentComparison(
+                accounts: accounts,
+                snapshots: const [],
+                todayKey: '2026-12-23',
+              )
+              .isEmpty,
+          isTrue,
+        );
+        expect(
+          engine
+              .computeRecentComparison(
+                accounts: accounts,
+                snapshots: [
+                  _snapshot(accountId: 'cash', date: '2026-12-23', cents: 10000),
+                ],
+                todayKey: '2026-12-23',
+              )
+              .isEmpty,
+          isTrue,
+        );
+
+        // Multi-month snapshots + excluded fund + future row ignored.
+        final snapshots = [
+          _snapshot(accountId: 'cash', date: '2026-11-30', cents: 200000), // 2,000
+          _snapshot(accountId: 'fund', date: '2026-11-30', cents: 1000000), // 10,000 (excluded)
+          _snapshot(accountId: 'cash', date: '2026-12-18', cents: 119200), // 1,192
+          _snapshot(accountId: 'cash', date: '2026-12-23', cents: 85000), // 850
+          _snapshot(accountId: 'fund', date: '2026-12-23', cents: 1200000), // 12,000 (excluded)
+          _snapshot(accountId: 'cash', date: '2026-12-28', cents: 999999), // future ignored
+        ];
+
+        final comp = engine.computeRecentComparison(
+          accounts: accounts,
+          snapshots: snapshots,
+          todayKey: '2026-12-23',
+        );
+        expect(comp.latestDateKey, '2026-12-23');
+        expect(comp.sinceLastRecord?.startRefDate, '2026-12-18');
+        expect(comp.sinceLastRecord?.endRefDate, '2026-12-23');
+        expect(comp.sinceLastRecord?.elapsedDays, 5);
+        expect(comp.sinceLastRecord?.deltaCents, -34200); // -342.00
+        expect(comp.sinceLastRecord?.dailyAverageDeltaCents, -6840); // -68.40
+
+        expect(comp.sinceMonthStart?.startRefDate, '2026-11-30');
+        expect(comp.sinceMonthStart?.elapsedDays, 23);
+        expect(comp.sinceMonthStart?.deltaCents, -115000); // -1,150.00
+        expect(comp.sinceMonthStart?.dailyAverageDeltaCents, -5000); // -50.00
+        expect(comp.sinceMonthStart?.isFirstMonthFallback, isFalse);
+
+        // includeExcluded=true includes fund (+2,000).
+        final compIncl = engine.computeRecentComparison(
+          accounts: accounts,
+          snapshots: snapshots,
+          todayKey: '2026-12-23',
+          includeExcluded: true,
+        );
+        expect(compIncl.sinceMonthStart?.deltaCents, 85000); // +850.00
+
+        // First-month fallback when earliest snapshot is mid-month.
+        final firstMonth = engine.computeRecentComparison(
+          accounts: accounts,
+          snapshots: [
+            _snapshot(accountId: 'cash', date: '2026-12-10', cents: 100000),
+            _snapshot(accountId: 'cash', date: '2026-12-15', cents: 90000),
+          ],
+          todayKey: '2026-12-23',
+        );
+        expect(firstMonth.sinceMonthStart?.isFirstMonthFallback, isTrue);
+        expect(firstMonth.sinceMonthStart?.startRefDate, '2026-12-10');
+        expect(firstMonth.sinceMonthStart?.elapsedDays, 5);
+        expect(firstMonth.sinceMonthStart?.deltaCents, -10000);
+        expect(firstMonth.sinceMonthStart?.dailyAverageDeltaCents, -2000);
+      },
+    );
   });
 }

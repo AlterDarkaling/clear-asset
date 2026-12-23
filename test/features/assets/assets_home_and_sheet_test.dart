@@ -1061,15 +1061,18 @@ void main() {
 
         await pumpShell(tester);
 
-        // 1. Switching date via picker while untouched refreshes field to Dec 10 carried balance (10000.00)
+        // 1. Opening BalanceEditSheet focuses & selects all amount text for direct overwrite,
+        //    and switching date via picker while untouched refreshes field to Dec 10 carried balance (10000.00)
         await tester.tap(find.text('招商银行'));
         await tester.pumpAndSettle();
+        final initialField = tester.widget<TextField>(
+          find.byKey(const Key('balance_amount_field')),
+        );
+        expect(initialField.controller?.text, '18450.50');
+        expect(initialField.focusNode?.hasFocus, isTrue);
         expect(
-          tester
-              .widget<TextField>(find.byKey(const Key('balance_amount_field')))
-              .controller
-              ?.text,
-          '18450.50',
+          initialField.controller?.selection,
+          const TextSelection(baseOffset: 0, extentOffset: 8),
         );
 
         await tester.tap(find.byKey(const Key('balance_date_chip')));
@@ -1079,12 +1082,13 @@ void main() {
         await tester.tap(find.text('OK'));
         await tester.pumpAndSettle();
 
+        final refreshedField = tester.widget<TextField>(
+          find.byKey(const Key('balance_amount_field')),
+        );
+        expect(refreshedField.controller?.text, '10000.00');
         expect(
-          tester
-              .widget<TextField>(find.byKey(const Key('balance_amount_field')))
-              .controller
-              ?.text,
-          '10000.00',
+          refreshedField.controller?.selection,
+          const TextSelection(baseOffset: 0, extentOffset: 8),
         );
 
         // Close sheet

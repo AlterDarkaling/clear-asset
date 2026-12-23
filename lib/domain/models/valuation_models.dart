@@ -608,6 +608,83 @@ final class PayCycleReport {
       'savingsRate: $savingsRate)';
 }
 
+/// Net-worth change across a calendar-day comparison window in integer cents.
+class BalanceComparisonPeriod {
+  const BalanceComparisonPeriod({
+    required this.startRefDate,
+    required this.endRefDate,
+    required this.elapsedDays,
+    required this.startNetWorthCents,
+    required this.endNetWorthCents,
+    required this.deltaCents,
+    required this.dailyAverageDeltaCents,
+    this.isFirstMonthFallback = false,
+  });
+
+  final String startRefDate;
+  final String endRefDate;
+  final int elapsedDays;
+  final int startNetWorthCents;
+  final int endNetWorthCents;
+  final int deltaCents;
+  final int dailyAverageDeltaCents;
+  final bool isFirstMonthFallback;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is BalanceComparisonPeriod &&
+        other.startRefDate == startRefDate &&
+        other.endRefDate == endRefDate &&
+        other.elapsedDays == elapsedDays &&
+        other.startNetWorthCents == startNetWorthCents &&
+        other.endNetWorthCents == endNetWorthCents &&
+        other.deltaCents == deltaCents &&
+        other.dailyAverageDeltaCents == dailyAverageDeltaCents &&
+        other.isFirstMonthFallback == isFirstMonthFallback;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        startRefDate,
+        endRefDate,
+        elapsedDays,
+        startNetWorthCents,
+        endNetWorthCents,
+        deltaCents,
+        dailyAverageDeltaCents,
+        isFirstMonthFallback,
+      );
+}
+
+/// Quick snapshot comparisons (`距上次记账` & `月初至今`) in integer cents.
+class RecentBalanceComparison {
+  const RecentBalanceComparison({
+    this.latestDateKey,
+    this.sinceLastRecord,
+    this.sinceMonthStart,
+  });
+
+  final String? latestDateKey;
+  final BalanceComparisonPeriod? sinceLastRecord;
+  final BalanceComparisonPeriod? sinceMonthStart;
+
+  bool get isEmpty => sinceLastRecord == null && sinceMonthStart == null;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is RecentBalanceComparison &&
+        other.latestDateKey == latestDateKey &&
+        other.sinceLastRecord == sinceLastRecord &&
+        other.sinceMonthStart == sinceMonthStart;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(latestDateKey, sinceLastRecord, sinceMonthStart);
+}
+
 bool _listEquals<T>(List<T> a, List<T> b) {
   if (identical(a, b)) return true;
   if (a.length != b.length) return false;

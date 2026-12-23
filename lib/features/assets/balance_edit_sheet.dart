@@ -47,28 +47,69 @@ class BalanceEditSheet extends ConsumerStatefulWidget {
 class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
   late final TextEditingController _amountController;
   late final TextEditingController _noteController;
+  late final FocusNode _amountFocusNode;
   late String _selectedDateKey;
   bool _userEditedAmount = false;
+  bool _didInitialSelectAll = false;
   String? _amountError;
   bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-    _amountController = TextEditingController(
-      text: widget.currentBalanceCents > 0
-          ? _formatEditableInput(widget.currentBalanceCents)
-          : '',
-    );
+    _amountFocusNode = FocusNode();
+    final initialText = widget.currentBalanceCents > 0
+        ? _formatEditableInput(widget.currentBalanceCents)
+        : '';
+    _amountController = TextEditingController(text: initialText);
+    _selectAllAmount();
+    _amountFocusNode.addListener(_handleAmountFocusChange);
     _noteController = TextEditingController();
     _selectedDateKey = ref.read(todayKeyProvider);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_amountFocusNode.hasFocus) {
+        _amountFocusNode.requestFocus();
+      }
+      _selectAllAmountIfNeeded();
+    });
   }
 
   @override
   void dispose() {
+    _amountFocusNode.removeListener(_handleAmountFocusChange);
+    _amountFocusNode.dispose();
     _amountController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  void _selectAllAmount() {
+    final text = _amountController.text;
+    _amountController.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: text.length,
+    );
+  }
+
+  void _selectAllAmountIfNeeded() {
+    if (_didInitialSelectAll || _userEditedAmount) return;
+    _didInitialSelectAll = true;
+    if (_amountController.text.isEmpty) return;
+    _selectAllAmount();
+  }
+
+  void _handleAmountFocusChange() {
+    if (_amountFocusNode.hasFocus &&
+        !_didInitialSelectAll &&
+        !_userEditedAmount) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_amountFocusNode.hasFocus) {
+          _selectAllAmountIfNeeded();
+        }
+      });
+    }
   }
 
   static String _formatEditableInput(int cents) {
@@ -98,8 +139,15 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                 snapshots,
               )
             : (nextDateKey == todayKey ? widget.currentBalanceCents : 0);
-        _amountController.text =
+        final nextText =
             carriedCents > 0 ? _formatEditableInput(carriedCents) : '';
+        _amountController.value = TextEditingValue(
+          text: nextText,
+          selection: TextSelection(
+            baseOffset: 0,
+            extentOffset: nextText.length,
+          ),
+        );
       }
     }
   }
@@ -261,6 +309,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                 TextField(
                   key: const Key('balance_amount_field'),
                   controller: _amountController,
+                  focusNode: _amountFocusNode,
                   autofocus: true,
                   obscureText: masked,
                   keyboardType:
