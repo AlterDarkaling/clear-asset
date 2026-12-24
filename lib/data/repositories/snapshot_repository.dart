@@ -3,6 +3,39 @@ import 'package:clear_asset/data/db/app_database.dart';
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+/// Captures what changed during [SnapshotRepository.deleteOrUndoEditLog] so the
+/// caller can show an accurate message and offer 1-tap undo restoration.
+final class DeletedEditLogResult {
+  const DeletedEditLogResult({
+    required this.deletedLog,
+    required this.previousSnapshot,
+    required this.restoredBalanceCents,
+    required this.deletedWholeDaySnapshot,
+  });
+
+  final BalanceEditLogRow deletedLog;
+  final BalanceSnapshotRow? previousSnapshot;
+
+  /// Rolled-back balance in cents when an earlier edit exists on the same date,
+  /// or `null` when the entire date snapshot row was removed.
+  final int? restoredBalanceCents;
+  final bool deletedWholeDaySnapshot;
+}
+
+/// Full-DB preview computed before showing the delete/undo confirmation dialog
+/// so UI wording and fallback amount never drift when `watchEditLogs` is capped.
+final class DeleteEditLogPreview {
+  const DeleteEditLogPreview({
+    required this.isLatestForDate,
+    required this.isOnlyLogForDate,
+    required this.fallbackBalanceCents,
+  });
+
+  final bool isLatestForDate;
+  final bool isOnlyLogForDate;
+  final int fallbackBalanceCents;
+}
+
 /// Repository managing daily account balance snapshots and append-only edit logs.
 class SnapshotRepository {
   SnapshotRepository(this._db, {Uuid? uuid}) : _uuid = uuid ?? const Uuid();
@@ -103,5 +136,202 @@ class SnapshotRepository {
           ])
           ..limit(limit))
         .watch();
+  }
+
+  /// Computes an exact full-DB preview of deleting/undoing [logId].
+  ///
+  /// Throws [StateError] if [logId] no longer exists.
+  Future<DeleteEditLogPreview> previewDeleteEditLog(String logId) async {
+    return _db.transaction(() async {
+      final target = await (_db.select(_db.balanceEditLogs)
+            ..where((t) => t.id.equals(logId)))
+          .getSingleOrNull();
+      if (target == null) {
+        throw StateError('未找到该变动记录');
+      }
+
+      final sameDayLogs = await (_db.select(_db.balanceEditLogs)
+            ..where(
+              (t) =>
+                  t.accountId.equals(target.accountId) &
+                  t.recordDate.equals(target.recordDate),
+            )
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.editedAt),
+              (_) => OrderingTerm.desc(const CustomExpression<int>('rowid')),
+            ]))
+          .get();
+
+      final isLatestForDate =
+          sameDayLogs.isNotEmpty && sameDayLogs.first.id == target.id;
+      final isOnlyLogForDate = sameDayLogs.length == 1;
+
+      final int fallbackBalanceCents;
+      if (isOnlyLogForDate) {
+        final priorSnapshot = await (_db.select(_db.balanceSnapshots)
+              ..where(
+                (t) =>
+                    t.accountId.equals(target.accountId) &
+                    t.recordDate.isSmallerThanValue(target.recordDate),
+              )
+              ..orderBy([(t) => OrderingTerm.desc(t.recordDate)])
+              ..limit(1))
+            .getSingleOrNull();
+        fallbackBalanceCents = priorSnapshot?.balanceCents ?? 0;
+      } else {
+        fallbackBalanceCents = sameDayLogs.length > 1 ? sameDayLogs[1].newCents : 0;
+      }
+
+      return DeleteEditLogPreview(
+        isLatestForDate: isLatestForDate,
+        isOnlyLogForDate: isOnlyLogForDate,
+        fallbackBalanceCents: fallbackBalanceCents,
+      );
+    });
+  }
+
+  /// Returns the carried-forward balance in cents for [accountId] on [dateKey]
+  /// (`recordDate <= dateKey`), or `0` if none exists.
+  Future<int> getEffectiveBalanceOn(String accountId, String dateKey) async {
+    final snap = await (_db.select(_db.balanceSnapshots)
+          ..where(
+            (t) =>
+                t.accountId.equals(accountId) &
+                t.recordDate.isSmallerOrEqualValue(dateKey),
+          )
+          ..orderBy([(t) => OrderingTerm.desc(t.recordDate)])
+          ..limit(1))
+        .getSingleOrNull();
+    return snap?.balanceCents ?? 0;
+  }
+
+  /// Deletes the latest edit log for its `(accountId, recordDate)` pair.
+  ///
+  /// - If it is the only log on that date, removes the date's row from
+  ///   `balance_snapshots` so subsequent valuations carry forward the prior
+  ///   date's balance.
+  /// - If earlier edits remain on the same date, rolls `balance_snapshots` back
+  ///   to the previous remaining log's `newCents` and `editedAt`.
+  ///
+  /// Throws [StateError] when the log does not exist or when a newer edit log
+  /// exists on the same `(accountId, recordDate)`.
+  Future<DeletedEditLogResult> deleteOrUndoEditLog(String logId) async {
+    return _db.transaction(() async {
+      final target = await (_db.select(_db.balanceEditLogs)
+            ..where((t) => t.id.equals(logId)))
+          .getSingleOrNull();
+      if (target == null) {
+        throw StateError('未找到该变动记录');
+      }
+
+      final sameDayLogs = await (_db.select(_db.balanceEditLogs)
+            ..where(
+              (t) =>
+                  t.accountId.equals(target.accountId) &
+                  t.recordDate.equals(target.recordDate),
+            )
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.editedAt),
+              (_) => OrderingTerm.desc(const CustomExpression<int>('rowid')),
+            ]))
+          .get();
+
+      if (sameDayLogs.isEmpty || sameDayLogs.first.id != target.id) {
+        throw StateError('同一天存在较新的修改，请先撤销该日较新的记录');
+      }
+
+      final previousSnapshot = await (_db.select(_db.balanceSnapshots)
+            ..where(
+              (t) =>
+                  t.accountId.equals(target.accountId) &
+                  t.recordDate.equals(target.recordDate),
+            ))
+          .getSingleOrNull();
+
+      await (_db.delete(_db.balanceEditLogs)
+            ..where((t) => t.id.equals(target.id)))
+          .go();
+
+      if (sameDayLogs.length == 1) {
+        await (_db.delete(_db.balanceSnapshots)
+              ..where(
+                (t) =>
+                    t.accountId.equals(target.accountId) &
+                    t.recordDate.equals(target.recordDate),
+              ))
+            .go();
+        return DeletedEditLogResult(
+          deletedLog: target,
+          previousSnapshot: previousSnapshot,
+          restoredBalanceCents: null,
+          deletedWholeDaySnapshot: true,
+        );
+      }
+
+      final fallbackLog = sameDayLogs[1];
+      await _db.into(_db.balanceSnapshots).insertOnConflictUpdate(
+            BalanceSnapshotsCompanion.insert(
+              accountId: target.accountId,
+              recordDate: target.recordDate,
+              balanceCents: fallbackLog.newCents,
+              updatedAt: fallbackLog.editedAt,
+            ),
+          );
+      return DeletedEditLogResult(
+        deletedLog: target,
+        previousSnapshot: previousSnapshot,
+        restoredBalanceCents: fallbackLog.newCents,
+        deletedWholeDaySnapshot: false,
+      );
+    });
+  }
+
+  /// Restores a log and snapshot previously removed by [deleteOrUndoEditLog].
+  ///
+  /// Throws [StateError] if a newer edit log has already been recorded on the
+  /// same `(accountId, recordDate)` so stale data cannot overwrite it.
+  Future<void> restoreDeletedEditLog(DeletedEditLogResult result) async {
+    await _db.transaction(() async {
+      final log = result.deletedLog;
+      final latestExisting = await (_db.select(_db.balanceEditLogs)
+            ..where(
+              (t) =>
+                  t.accountId.equals(log.accountId) &
+                  t.recordDate.equals(log.recordDate),
+            )
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.editedAt),
+              (_) => OrderingTerm.desc(const CustomExpression<int>('rowid')),
+            ])
+            ..limit(1))
+          .getSingleOrNull();
+      if (latestExisting != null &&
+          latestExisting.editedAt.compareTo(log.editedAt) > 0) {
+        throw StateError('该日期已有较新的修改，无法直接撤销旧记录');
+      }
+
+      await _db.into(_db.balanceEditLogs).insertOnConflictUpdate(
+            BalanceEditLogsCompanion.insert(
+              id: log.id,
+              accountId: log.accountId,
+              recordDate: log.recordDate,
+              previousCents: log.previousCents,
+              newCents: log.newCents,
+              editedAt: log.editedAt,
+              note: Value(log.note),
+            ),
+          );
+      final prevSnap = result.previousSnapshot;
+      if (prevSnap != null) {
+        await _db.into(_db.balanceSnapshots).insertOnConflictUpdate(
+              BalanceSnapshotsCompanion.insert(
+                accountId: prevSnap.accountId,
+                recordDate: prevSnap.recordDate,
+                balanceCents: prevSnap.balanceCents,
+                updatedAt: prevSnap.updatedAt,
+              ),
+            );
+      }
+    });
   }
 }

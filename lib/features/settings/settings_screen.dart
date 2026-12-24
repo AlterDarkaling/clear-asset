@@ -14,6 +14,7 @@ import 'package:clear_asset/features/settings/archived_accounts_screen.dart';
 import 'package:clear_asset/features/settings/external_import_guide_screen.dart';
 import 'package:clear_asset/features/settings/import_wizard_screen.dart';
 import 'package:clear_asset/features/settings/settings_providers.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,7 +27,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const String _appVersion = '1.2.3';
+  static const String _appVersion = '1.3.0';
   bool _busyBackup = false;
 
   void _showSnackBar(String message) {
@@ -73,14 +74,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     required String content,
     required String mimeType,
     required String subject,
+    bool allowCopy = false,
   }) async {
     if (_busyBackup) return;
     final destination = await showModalBottomSheet<_ExportDestination>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (_) => _ExportActionSheet(title: sheetTitle),
+      builder: (_) => _ExportActionSheet(
+        title: sheetTitle,
+        allowCopy: allowCopy,
+      ),
     );
     if (destination == null || !mounted) return;
+
+    if (destination == _ExportDestination.copyToClipboard) {
+      try {
+        await Clipboard.setData(ClipboardData(text: content));
+        _showSnackBar('已复制到剪贴板，可直接粘贴给 AI');
+      } on Object catch (error) {
+        _showSnackBar('复制失败：$error');
+      }
+      return;
+    }
 
     setState(() => _busyBackup = true);
     try {
@@ -105,6 +120,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             subject: subject,
           );
           _showSnackBar('已调起系统分享');
+        case _ExportDestination.copyToClipboard:
+          break;
       }
     } on Object catch (error) {
       _showSnackBar('导出失败：$error');
@@ -112,6 +129,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (mounted) {
         setState(() => _busyBackup = false);
       }
+    }
+  }
+
+  Future<void> _exportAiReport() async {
+    if (_busyBackup) return;
+    final format = await showModalBottomSheet<_AiExportFormat>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _AiExportFormatSheet(),
+    );
+    if (format == null || !mounted) return;
+
+    setState(() => _busyBackup = true);
+    final String content;
+    final String todayKey;
+    try {
+      todayKey = ref.read(todayKeyProvider);
+      final repo = ref.read(backupRepositoryProvider);
+      content = switch (format) {
+        _AiExportFormat.markdown =>
+          await repo.exportAiReportMarkdown(todayKey: todayKey),
+        _AiExportFormat.json =>
+          await repo.exportAiReportJson(todayKey: todayKey),
+      };
+    } on Object catch (error) {
+      _showSnackBar('生成 AI 报告失败：$error');
+      return;
+    } finally {
+      if (mounted) {
+        setState(() => _busyBackup = false);
+      }
+    }
+    if (!mounted) return;
+
+    switch (format) {
+      case _AiExportFormat.markdown:
+        await _exportPayload(
+          sheetTitle: '导出 AI 分析报告 (.md)',
+          fileName: 'clearasset-ai-report-$todayKey.md',
+          content: content,
+          mimeType: 'text/markdown',
+          subject: '净界 ClearAsset AI 分析报告',
+          allowCopy: true,
+        );
+      case _AiExportFormat.json:
+        await _exportPayload(
+          sheetTitle: '导出 AI 语义 JSON (.json)',
+          fileName: 'clearasset-ai-report-$todayKey.json',
+          content: content,
+          mimeType: 'application/json',
+          subject: '净界 ClearAsset AI 语义数据',
+          allowCopy: true,
+        );
     }
   }
 
@@ -547,6 +617,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 Divider(height: 1, color: semantic.cardBorder),
                 ListTile(
+                  key: const Key('export_ai_report_tile'),
+                  leading: const Icon(Icons.auto_awesome_outlined),
+                  title: const Text('导出 AI 分析报告 (.md / .json)'),
+                  subtitle: const Text('无 UUID 结构化汇总，便于直接发给 AI 或脚本分析'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _busyBackup ? null : _exportAiReport,
+                ),
+                Divider(height: 1, color: semantic.cardBorder),
+                ListTile(
                   key: const Key('import_tabular_tile'),
                   leading: const Icon(Icons.file_download_outlined),
                   title: const Text('导入表格 / 外部账单 (.csv / .xlsx)'),
@@ -954,12 +1033,89 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
   }
 }
 
-enum _ExportDestination { saveLocally, share }
+enum _ExportDestination { saveLocally, share, copyToClipboard }
+
+enum _AiExportFormat { markdown, json }
+
+class _AiExportFormatSheet extends StatelessWidget {
+  const _AiExportFormatSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = SemanticColors.of(context);
+    return Material(
+      color: semantic.cardBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          20 + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color:
+                      theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '选择 AI 导出格式',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            ListTile(
+              key: const Key('ai_export_markdown_tile'),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('Markdown 报告 (.md)'),
+              subtitle: const Text('含口径说明、月度汇总、发薪周期与提问模板，适合直接粘贴给 AI'),
+              onTap: () => Navigator.of(context).pop(_AiExportFormat.markdown),
+            ),
+            Divider(height: 1, color: semantic.cardBorder),
+            ListTile(
+              key: const Key('ai_export_json_tile'),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              leading: const Icon(Icons.data_object_rounded),
+              title: const Text('语义 JSON (.json)'),
+              subtitle: const Text('无 UUID、元为单位、含完整结构化数组，适合 Python / 代码分析'),
+              onTap: () => Navigator.of(context).pop(_AiExportFormat.json),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _ExportActionSheet extends StatelessWidget {
-  const _ExportActionSheet({required this.title});
+  const _ExportActionSheet({
+    required this.title,
+    this.allowCopy = false,
+  });
 
   final String title;
+  final bool allowCopy;
 
   @override
   Widget build(BuildContext context) {
@@ -1021,6 +1177,20 @@ class _ExportActionSheet extends StatelessWidget {
             subtitle: const Text('发送到微信、隔空投送或其它 App'),
             onTap: () => Navigator.of(context).pop(_ExportDestination.share),
           ),
+          if (allowCopy) ...[
+            Divider(height: 1, color: semantic.cardBorder),
+            ListTile(
+              key: const Key('export_copy_clipboard_tile'),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('复制到剪贴板'),
+              subtitle: const Text('直接粘贴到 ChatGPT / Gemini / Claude / 豆包'),
+              onTap: () => Navigator.of(context)
+                  .pop(_ExportDestination.copyToClipboard),
+            ),
+          ],
         ],
       ),
       ),

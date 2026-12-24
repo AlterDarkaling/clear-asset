@@ -383,5 +383,121 @@ void main() {
       expect(active[2].iconKey, 'etf');
       expect(active[2].accentColor, 0xFF444444);
     });
+
+    test(
+      'deleteOrUndoEditLog rolls back same-day edits, deletes single-log day snapshots, enforces latest-only order, and restores cleanly',
+      () async {
+        final accId = await accountRepo.createAccount(
+          name: '微信',
+          category: AssetCategory.liquid,
+          iconKey: 'wechat',
+          accentColor: 0xFF07C160,
+          initialBalanceCents: 10000,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 9),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accId,
+          recordDate: '2026-12-12',
+          balanceCents: 24300,
+          now: DateTime(2026, 12, 12, 9),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accId,
+          recordDate: '2026-12-12',
+          balanceCents: 243000, // typo extra zero
+          now: DateTime(2026, 12, 12, 10),
+        );
+
+        var logs = await snapshotRepo.watchEditLogs(accId).first;
+        expect(logs, hasLength(3));
+        final latestLog = logs[0]; // 243000
+        final earlierSameDayLog = logs[1]; // 24300
+        final dec10Log = logs[2]; // 10000
+
+        // Older same-day log cannot be deleted before newer log.
+        await expectLater(
+          () => snapshotRepo.deleteOrUndoEditLog(earlierSameDayLog.id),
+          throwsStateError,
+        );
+
+        // Undo latest same-day edit -> snapshot rolls back to 24300.
+        final undone = await snapshotRepo.deleteOrUndoEditLog(latestLog.id);
+        expect(undone.deletedWholeDaySnapshot, isFalse);
+        expect(undone.restoredBalanceCents, 24300);
+        var snaps = await snapshotRepo.getAllSnapshots();
+        expect(
+          snaps.singleWhere((s) => s.recordDate == '2026-12-12').balanceCents,
+          24300,
+        );
+
+        // Restore undone edit -> snapshot goes back to 243000.
+        await snapshotRepo.restoreDeletedEditLog(undone);
+        snaps = await snapshotRepo.getAllSnapshots();
+        expect(
+          snaps.singleWhere((s) => s.recordDate == '2026-12-12').balanceCents,
+          243000,
+        );
+
+        // Delete the only log on 2026-12-10 -> removes 2026-12-10 snapshot row.
+        final deletedDay = await snapshotRepo.deleteOrUndoEditLog(dec10Log.id);
+        expect(deletedDay.deletedWholeDaySnapshot, isTrue);
+        expect(deletedDay.restoredBalanceCents, isNull);
+        snaps = await snapshotRepo.getAllSnapshots();
+        expect(snaps.any((s) => s.recordDate == '2026-12-10'), isFalse);
+
+        // Restore removed day snapshot -> 2026-12-10 row is back.
+        await snapshotRepo.restoreDeletedEditLog(deletedDay);
+        snaps = await snapshotRepo.getAllSnapshots();
+        expect(
+          snaps.singleWhere((s) => s.recordDate == '2026-12-10').balanceCents,
+          10000,
+        );
+
+        logs = await snapshotRepo.watchEditLogs(accId).first;
+        expect(logs, hasLength(3));
+
+        // Non-existent log ID throws StateError on preview and delete.
+        await expectLater(
+          () => snapshotRepo.previewDeleteEditLog('missing-id'),
+          throwsStateError,
+        );
+        await expectLater(
+          () => snapshotRepo.deleteOrUndoEditLog('missing-id'),
+          throwsStateError,
+        );
+
+        // Restoring an undone edit after a newer same-day edit throws StateError
+        // instead of clobbering the newer snapshot.
+        final undoneLatest = await snapshotRepo.deleteOrUndoEditLog(latestLog.id);
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accId,
+          recordDate: '2026-12-12',
+          balanceCents: 99900,
+          now: DateTime(2026, 12, 12, 11),
+        );
+        await expectLater(
+          () => snapshotRepo.restoreDeletedEditLog(undoneLatest),
+          throwsStateError,
+        );
+        expect(
+          await snapshotRepo.getEffectiveBalanceOn(accId, '2026-12-12'),
+          99900,
+        );
+
+        // previewDeleteEditLog accurately reports both single-log & multi-log dates.
+        final dec10Preview = await snapshotRepo.previewDeleteEditLog(dec10Log.id);
+        expect(dec10Preview.isLatestForDate, isTrue);
+        expect(dec10Preview.isOnlyLogForDate, isTrue);
+        expect(dec10Preview.fallbackBalanceCents, 0);
+
+        final latestNow = (await snapshotRepo.watchEditLogs(accId).first).first;
+        final multiPreview =
+            await snapshotRepo.previewDeleteEditLog(latestNow.id);
+        expect(multiPreview.isLatestForDate, isTrue);
+        expect(multiPreview.isOnlyLogForDate, isFalse);
+        expect(multiPreview.fallbackBalanceCents, 24300);
+      },
+    );
   });
 }

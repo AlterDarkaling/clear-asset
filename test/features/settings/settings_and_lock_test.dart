@@ -23,6 +23,7 @@ import 'package:clear_asset/features/settings/privacy_lock_gate.dart';
 import 'package:clear_asset/features/settings/settings_providers.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -779,6 +780,85 @@ void main() {
       await scrollAndTap(tester, find.byKey(const Key('clear_data_tile')));
       expect(find.text('当前暂无可清除的数据或记录'), findsOneWidget);
       expect(find.byKey(const Key('clear_data_confirm_button')), findsNothing);
+
+      await cleanupTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'AI analysis report tile opens format picker and supports Markdown & JSON exports with clipboard option',
+    (tester) async {
+      await accountRepo.createAccount(
+        name: '招商银行',
+        category: AssetCategory.liquid,
+        iconKey: 'cmb',
+        accentColor: 0xFFE60012,
+        initialBalanceCents: 123456,
+        initialDateKey: todayKey,
+      );
+
+      await pumpClearAssetApp(tester);
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+
+      // 1. Export Markdown report locally.
+      await scrollAndTap(tester, find.byKey(const Key('export_ai_report_tile')));
+      expect(find.byKey(const Key('ai_export_markdown_tile')), findsOneWidget);
+      expect(find.byKey(const Key('ai_export_json_tile')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('ai_export_markdown_tile')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('export_copy_clipboard_tile')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('export_save_local_tile')));
+      await tester.pumpAndSettle();
+
+      expect(fakeBackupPort.lastSavedLocally, isTrue);
+      expect(fakeBackupPort.lastExportedFileName, 'clearasset-ai-report-$todayKey.md');
+      expect(fakeBackupPort.lastExportedContent, contains('1234.56'));
+
+      // 2. Export semantic JSON report locally.
+      await scrollAndTap(tester, find.byKey(const Key('export_ai_report_tile')));
+      await tester.tap(find.byKey(const Key('ai_export_json_tile')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('export_copy_clipboard_tile')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('export_save_local_tile')));
+      await tester.pumpAndSettle();
+
+      expect(fakeBackupPort.lastExportedFileName, 'clearasset-ai-report-$todayKey.json');
+      expect(fakeBackupPort.lastExportedContent, contains('"clearasset-ai-report"'));
+
+      // 3. Copy to clipboard works on AI export sheet.
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      await scrollAndTap(tester, find.byKey(const Key('export_ai_report_tile')));
+      await tester.tap(find.byKey(const Key('ai_export_markdown_tile')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('export_copy_clipboard_tile')));
+      await tester.pumpAndSettle();
+      expect(copiedText, contains('# 净界（ClearAsset）个人资产分析报告'));
+      expect(find.text('已复制到剪贴板，可直接粘贴给 AI'), findsOneWidget);
+
+      // 4. Lossless JSON & daily CSV sheets do NOT show clipboard option.
+      await scrollAndTap(tester, find.byKey(const Key('export_json_tile')));
+      expect(find.byKey(const Key('export_copy_clipboard_tile')), findsNothing);
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pumpAndSettle();
+
+      await scrollAndTap(tester, find.byKey(const Key('export_csv_tile')));
+      expect(find.byKey(const Key('export_copy_clipboard_tile')), findsNothing);
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pumpAndSettle();
 
       await cleanupTreeAndDb(tester);
     },

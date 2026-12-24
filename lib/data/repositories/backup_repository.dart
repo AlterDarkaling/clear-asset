@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:clear_asset/core/utils/date_key.dart';
 import 'package:clear_asset/data/db/app_database.dart';
+import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/domain/services/ai_export_service.dart';
 import 'package:clear_asset/domain/services/tabular_import_service.dart';
 import 'package:clear_asset/domain/services/valuation_engine.dart';
 import 'package:drift/drift.dart';
@@ -419,6 +421,76 @@ class BackupRepository {
     }
 
     return '\uFEFF${lines.join('\n')}';
+  }
+
+  /// Builds a UUID-free structured [AiAnalysisReport] from all SQLite tables.
+  Future<AiAnalysisReport> buildAiReport({
+    required String todayKey,
+    DateTime? exportedAt,
+  }) async {
+    return _db.transaction(() async {
+      final accounts = await _getOrderedAccounts();
+      final snapshots = await (_db.select(_db.balanceSnapshots)
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.recordDate),
+              (t) => OrderingTerm.asc(t.accountId),
+            ]))
+          .get();
+      final editLogs = await (_db.select(_db.balanceEditLogs)
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.editedAt),
+              (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
+            ]))
+          .get();
+      final payCycles = await (_db.select(_db.payCycles)
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.startDate),
+              (t) => OrderingTerm.asc(t.cycleKey),
+            ]))
+          .get();
+      final adjustments = await (_db.select(_db.cycleAdjustments)
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.createdAt),
+              (t) => OrderingTerm.asc(t.id),
+            ]))
+          .get();
+      final paydayConfig = await PayCycleRepository(_db).getConfig();
+
+      return AiExportService(valuationEngine: _valuationEngine).buildReport(
+        accounts: accounts,
+        snapshots: snapshots,
+        editLogs: editLogs,
+        paydayConfig: paydayConfig,
+        payCycles: payCycles,
+        adjustments: adjustments,
+        todayKey: todayKey,
+        exportedAt: exportedAt,
+      );
+    });
+  }
+
+  /// Exports a concise, UUID-free Markdown report tailored for AI chat tools.
+  Future<String> exportAiReportMarkdown({
+    required String todayKey,
+    DateTime? exportedAt,
+  }) async {
+    final report = await buildAiReport(
+      todayKey: todayKey,
+      exportedAt: exportedAt,
+    );
+    return report.toMarkdown();
+  }
+
+  /// Exports a UUID-free semantic JSON payload tailored for AI/Python analysis.
+  Future<String> exportAiReportJson({
+    required String todayKey,
+    DateTime? exportedAt,
+  }) async {
+    final report = await buildAiReport(
+      todayKey: todayKey,
+      exportedAt: exportedAt,
+    );
+    return report.toJson();
   }
 
   /// Atomically imports pre-collapsed daily [plans] into `accounts`,

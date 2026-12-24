@@ -1117,5 +1117,181 @@ void main() {
         await cleanupTreeAndDb(tester);
       },
     );
+
+    testWidgets(
+      'BalanceEditSheet supports deleting/undoing edit logs with inline undo banner and disables older same-day logs',
+      (WidgetTester tester) async {
+        final wxId = await accountRepo.createAccount(
+          name: '微信',
+          category: AssetCategory.liquid,
+          iconKey: 'wechat',
+          accentColor: 0xFF07C160,
+          initialBalanceCents: 10000,
+          initialDateKey: '2026-12-10',
+          now: DateTime(2026, 12, 10, 9),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: wxId,
+          recordDate: todayKey,
+          balanceCents: 24300,
+          now: DateTime(2026, 12, 12, 9),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: wxId,
+          recordDate: todayKey,
+          balanceCents: 243000,
+          now: DateTime(2026, 12, 12, 10),
+        );
+
+        final logs = (await tester.runAsync(
+          () => snapshotRepo.watchEditLogs(wxId).first,
+        ))!;
+        final latestLog = logs[0];
+        final olderSameDayLog = logs[1];
+
+        await pumpShell(tester);
+        await tester.tap(find.text('微信'));
+        await tester.pumpAndSettle();
+
+        // Older same-day button is disabled; latest button is enabled.
+        expect(
+          tester
+              .widget<IconButton>(
+                find.byKey(Key('delete_edit_log_${olderSameDayLog.id}')),
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<IconButton>(
+                find.byKey(Key('delete_edit_log_${latestLog.id}')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        // Undo latest same-day edit via confirmation dialog.
+        await tester.tap(find.byKey(Key('delete_edit_log_${latestLog.id}')));
+        await tester.pumpAndSettle();
+        expect(find.text('撤销此次修改？'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('confirm_delete_edit_log_button')));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+
+        // Inline undo banner appears and balance rolls back to ¥243.00.
+        expect(find.byKey(const Key('deleted_log_undo_banner')), findsOneWidget);
+        final currentTexts = tester
+            .widgetList<Text>(find.textContaining('当前'))
+            .map((t) => t.data)
+            .toList();
+        expect(currentTexts, anyElement(contains('当前 ¥243.00')));
+
+        // 1-tap Undo restores ¥2,430.00.
+        await tester.tap(find.byKey(const Key('undo_deleted_log_button')));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('deleted_log_undo_banner')), findsNothing);
+        expect(find.textContaining('当前 ¥2,430.00'), findsOneWidget);
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'BalanceEditSheet single-log delete masks dialog under privacy mode, refreshes input when deleting earlier carried-forward date, and uses full-DB preview past 30-log cap',
+      (WidgetTester tester) async {
+        final accId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 100000, // 1,000.00 on Dec 8
+          initialDateKey: '2026-12-08',
+          now: DateTime(2026, 12, 8, 9),
+        );
+        // Dec 10 has 2 edits (1500.00 then 2000.00); Dec 12 carries forward 2000.00.
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accId,
+          recordDate: '2026-12-10',
+          balanceCents: 150000,
+          now: DateTime(2026, 12, 10, 8),
+        );
+        // Insert 30 intervening edits on Dec 9 so Dec 10's earlier log falls past watchEditLogs(limit: 30)
+        // when we add the newer Dec 10 edit below.
+        for (var i = 0; i < 30; i++) {
+          await snapshotRepo.upsertDailyBalance(
+            accountId: accId,
+            recordDate: '2026-12-09',
+            balanceCents: 110000 + i * 100,
+            now: DateTime(2026, 12, 10, 9, 0, i),
+          );
+        }
+        await snapshotRepo.upsertDailyBalance(
+          accountId: accId,
+          recordDate: '2026-12-10',
+          balanceCents: 200000,
+          now: DateTime(2026, 12, 10, 10),
+        );
+
+        final allLogs = (await tester.runAsync(
+          () => snapshotRepo.watchEditLogs(accId, limit: 100).first,
+        ))!;
+        final latestDec10Log =
+            allLogs.firstWhere((l) => l.recordDate == '2026-12-10');
+
+        await pumpShell(tester);
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        // Even though Dec 10's older edit was pushed past limit: 30, full-DB preview
+        // correctly shows "撤销此次修改？" and rolls back to ¥1,500.00.
+        await tester
+            .tap(find.byKey(Key('delete_edit_log_${latestDec10Log.id}')));
+        await tester.pumpAndSettle();
+        expect(find.text('撤销此次修改？'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.textContaining('¥1,500.00'),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('confirm_delete_edit_log_button')));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+
+        // Input box (still on today 2026-12-12) refreshed from 2000.00 to carried-forward 1500.00!
+        final refreshedField = tester.widget<TextField>(
+          find.byKey(const Key('balance_amount_field')),
+        );
+        expect(refreshedField.controller?.text, '1500.00');
+
+        // Close sheet, enable privacy mode, reopen, verify single-log dialog masks amount.
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('eye_toggle_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        final logsAfterUndo = (await tester.runAsync(
+          () => snapshotRepo.watchEditLogs(accId, limit: 100).first,
+        ))!;
+        final latestDec09Log =
+            logsAfterUndo.firstWhere((l) => l.recordDate == '2026-12-09');
+        await tester
+            .tap(find.byKey(Key('delete_edit_log_${latestDec09Log.id}')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining(AmountText.maskedPlaceholder), findsWidgets);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
   });
 }

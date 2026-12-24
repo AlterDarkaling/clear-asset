@@ -5,6 +5,7 @@ import 'package:clear_asset/core/widgets/account_icon.dart';
 import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/db/app_database.dart';
+import 'package:clear_asset/data/repositories/snapshot_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/services/valuation_engine.dart';
 import 'package:clear_asset/features/assets/account_form_screen.dart';
@@ -53,6 +54,8 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
   bool _didInitialSelectAll = false;
   String? _amountError;
   bool _saving = false;
+  bool _mutatingLog = false;
+  DeletedEditLogResult? _lastDeletedLog;
 
   @override
   void initState() {
@@ -153,6 +156,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
   }
 
   Future<void> _saveBalance(AccountRow account, String todayKey) async {
+    if (_saving || _mutatingLog) return;
     final parsedCents = MoneyParser.tryParseToCents(_amountController.text);
     if (parsedCents == null) {
       setState(() {
@@ -209,6 +213,150 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
     if (result == AccountFormResult.archived ||
         result == AccountFormResult.deleted) {
       Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _confirmAndDeleteLog(
+    BalanceEditLogRow log, {
+    required bool masked,
+  }) async {
+    if (_mutatingLog || _saving) return;
+
+    final repo = ref.read(snapshotRepositoryProvider);
+    final DeleteEditLogPreview preview;
+    try {
+      preview = await repo.previewDeleteEditLog(log.id);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('读取记录失败：$error')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (!preview.isLatestForDate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('同一天存在较新的修改，请先撤销该日较新的记录')),
+      );
+      return;
+    }
+
+    final isOnlyLogForDate = preview.isOnlyLogForDate;
+    final fallbackBalanceCents = preview.fallbackBalanceCents;
+    final formattedFallback = masked
+        ? AmountText.maskedPlaceholder
+        : MoneyParser.formatCents(fallbackBalanceCents);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final dialogTheme = Theme.of(dialogContext);
+        return AlertDialog(
+          title: Text(isOnlyLogForDate ? '删除该日快照？' : '撤销此次修改？'),
+          content: Text(
+            isOnlyLogForDate
+                ? '将删除 ${log.recordDate} 的快照记录，该日将沿用上一期余额 $formattedFallback。'
+                : '将撤销 ${log.recordDate} 的最近一次修改，当日快照将回滚至 $formattedFallback。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const Key('confirm_delete_edit_log_button'),
+              style: FilledButton.styleFrom(
+                backgroundColor: dialogTheme.colorScheme.error,
+                foregroundColor: dialogTheme.colorScheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(isOnlyLogForDate ? '确认删除' : '确认撤销'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _mutatingLog = true);
+    try {
+      final result = await repo.deleteOrUndoEditLog(log.id);
+      final shouldRefreshInput =
+          !_userEditedAmount && log.recordDate.compareTo(_selectedDateKey) <= 0;
+      final refreshedCents = shouldRefreshInput
+          ? await repo.getEffectiveBalanceOn(
+              widget.account.id,
+              _selectedDateKey,
+            )
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _lastDeletedLog = result;
+        if (shouldRefreshInput && refreshedCents != null) {
+          final nextText =
+              refreshedCents > 0 ? _formatEditableInput(refreshedCents) : '';
+          _amountController.value = TextEditingValue(
+            text: nextText,
+            selection: TextSelection(
+              baseOffset: 0,
+              extentOffset: nextText.length,
+            ),
+          );
+        }
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('操作失败：$error')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingLog = false);
+      }
+    }
+  }
+
+  Future<void> _undoLastDelete() async {
+    final deleted = _lastDeletedLog;
+    if (deleted == null || _mutatingLog) return;
+    final repo = ref.read(snapshotRepositoryProvider);
+    setState(() => _mutatingLog = true);
+    try {
+      await repo.restoreDeletedEditLog(deleted);
+      final shouldRefreshInput = !_userEditedAmount &&
+          deleted.deletedLog.recordDate.compareTo(_selectedDateKey) <= 0;
+      final refreshedCents = shouldRefreshInput
+          ? await repo.getEffectiveBalanceOn(
+              widget.account.id,
+              _selectedDateKey,
+            )
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _lastDeletedLog = null;
+        if (shouldRefreshInput && refreshedCents != null) {
+          final nextText =
+              refreshedCents > 0 ? _formatEditableInput(refreshedCents) : '';
+          _amountController.value = TextEditingValue(
+            text: nextText,
+            selection: TextSelection(
+              baseOffset: 0,
+              extentOffset: nextText.length,
+            ),
+          );
+        }
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('撤销失败：$error')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingLog = false);
+      }
     }
   }
 
@@ -370,7 +518,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                 const SizedBox(height: 14),
                 FilledButton(
                   key: const Key('balance_save_button'),
-                  onPressed: _saving
+                  onPressed: (_saving || _mutatingLog)
                       ? null
                       : () => _saveBalance(liveAccount, todayKey),
                   style: FilledButton.styleFrom(
@@ -388,6 +536,56 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
+                if (_lastDeletedLog != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    key: const Key('deleted_log_undo_banner'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest
+                          .withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _lastDeletedLog!.deletedWholeDaySnapshot
+                                ? '已删除 ${_lastDeletedLog!.deletedLog.recordDate} 快照'
+                                : '已撤销 ${_lastDeletedLog!.deletedLog.recordDate} 最近修改',
+                            style: theme.textTheme.bodySmall,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('undo_deleted_log_button'),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _mutatingLog ? null : _undoLastDelete,
+                          child: const Text('撤销'),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 28,
+                            height: 28,
+                          ),
+                          icon: const Icon(Icons.close_rounded, size: 16),
+                          tooltip: '关闭提示',
+                          onPressed: () =>
+                              setState(() => _lastDeletedLog = null),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 logsAsync.when(
                   data: (logs) {
@@ -400,14 +598,45 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                         ),
                       );
                     }
+                    final latestLogIdByDate = <String, String>{};
+                    final logsByDate = <String, List<BalanceEditLogRow>>{};
+                    for (final log in logs) {
+                      latestLogIdByDate.putIfAbsent(
+                        log.recordDate,
+                        () => log.id,
+                      );
+                      logsByDate
+                          .putIfAbsent(
+                            log.recordDate,
+                            () => <BalanceEditLogRow>[],
+                          )
+                          .add(log);
+                    }
                     final visibleLogs = logs.take(8).toList();
                     return Column(
                       children: [
                         for (final log in visibleLogs)
-                          _EditLogRow(
-                            log: log,
-                            semantic: semantic,
-                            masked: masked,
+                          Builder(
+                            builder: (_) {
+                              final sameDay = logsByDate[log.recordDate]!;
+                              final isLatestForDate =
+                                  latestLogIdByDate[log.recordDate] == log.id;
+                              final isOnlyLogForDate = sameDay.length == 1;
+                              return _EditLogRow(
+                                log: log,
+                                semantic: semantic,
+                                masked: masked,
+                                canDelete: isLatestForDate && !_mutatingLog,
+                                isOlderSameDay: !isLatestForDate,
+                                isOnlyLogForDate: isOnlyLogForDate,
+                                onDelete: isLatestForDate
+                                    ? () => _confirmAndDeleteLog(
+                                          log,
+                                          masked: masked,
+                                        )
+                                    : null,
+                              );
+                            },
                           ),
                       ],
                     );
@@ -441,11 +670,19 @@ class _EditLogRow extends StatelessWidget {
     required this.log,
     required this.semantic,
     required this.masked,
+    required this.canDelete,
+    required this.isOlderSameDay,
+    required this.isOnlyLogForDate,
+    this.onDelete,
   });
 
   final BalanceEditLogRow log;
   final SemanticColors semantic;
   final bool masked;
+  final bool canDelete;
+  final bool isOlderSameDay;
+  final bool isOnlyLogForDate;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -458,12 +695,14 @@ class _EditLogRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           SizedBox(
-            width: 84,
+            width: 78,
             child: Text(
               log.recordDate,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
@@ -492,7 +731,7 @@ class _EditLogRow extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Text(
             masked
                 ? AmountText.maskedPlaceholder
@@ -502,6 +741,26 @@ class _EditLogRow extends StatelessWidget {
               fontWeight: FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
+          ),
+          const SizedBox(width: 2),
+          IconButton(
+            key: Key('delete_edit_log_${log.id}'),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            iconSize: 18,
+            tooltip: isOlderSameDay
+                ? '请先撤销同日较新的记录'
+                : (isOnlyLogForDate ? '删除该日快照' : '撤销此次修改'),
+            icon: Icon(
+              isOnlyLogForDate
+                  ? Icons.delete_outline_rounded
+                  : Icons.undo_rounded,
+              color: theme.colorScheme.onSurfaceVariant.withValues(
+                alpha: canDelete ? 0.8 : 0.25,
+              ),
+            ),
+            onPressed: canDelete ? onDelete : null,
           ),
         ],
       ),
