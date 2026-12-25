@@ -572,20 +572,23 @@ class AccountIcon extends StatelessWidget {
           ? Colors.white.withValues(alpha: 0.14)
           : const Color(0xFF0F172A).withValues(alpha: 0.06);
 
-      return Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: plateColor,
-          borderRadius: borderRadius,
-          border: Border.all(color: plateBorder, width: 1),
-        ),
-        child: SvgPicture.asset(
-          preset.assetPath,
-          width: size * 0.64,
-          height: size * 0.64,
-          fit: BoxFit.contain,
+      return ExcludeSemantics(
+        child: Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: plateColor,
+            borderRadius: borderRadius,
+            border: Border.all(color: plateBorder, width: 1),
+          ),
+          child: SvgPicture.asset(
+            preset.assetPath,
+            width: size * 0.64,
+            height: size * 0.64,
+            fit: BoxFit.contain,
+            excludeFromSemantics: true,
+          ),
         ),
       );
     }
@@ -596,21 +599,24 @@ class AccountIcon extends StatelessWidget {
         ? Colors.white
         : const Color(0xFF0F172A);
 
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: accent,
-        borderRadius: borderRadius,
-      ),
-      child: Text(
-        monogram,
-        style: TextStyle(
-          color: foregroundColor,
-          fontSize: size * 0.46,
-          fontWeight: FontWeight.w600,
-          height: 1.0,
+    return ExcludeSemantics(
+      child: Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: accent,
+          borderRadius: borderRadius,
+        ),
+        child: Text(
+          monogram,
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            color: foregroundColor,
+            fontSize: size * 0.46,
+            fontWeight: FontWeight.w600,
+            height: 1.0,
+          ),
         ),
       ),
     );

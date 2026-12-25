@@ -227,7 +227,12 @@ class TabularImportService {
           '暂不支持旧版二进制 .xls 格式，请先另存为 .xlsx 或 .csv 后导入',
         );
       }
-      final result = CsvTableReader.readBytes(bytes);
+      final ({List<List<String>> rows, String encoding}) result;
+      try {
+        result = CsvTableReader.readBytes(bytes);
+      } on FormatException catch (e) {
+        throw TabularImportException(e.message);
+      }
       rows = result.rows;
       encoding = result.encoding;
     }
@@ -1098,7 +1103,13 @@ class TabularImportService {
   }) {
     final accounts = <ParsedImportAccount>[];
     for (final entry in rawSnapshots.entries) {
-      final collapsed = _collapseHomogeneousSameDay(entry.value);
+      final list = entry.value;
+      final isDescending = list.length >= 2 &&
+          list.first.sortStamp.compareTo(list.last.sortStamp) > 0;
+      final collapsed = _collapseHomogeneousSameDay(
+        list,
+        isDescendingRows: isDescending,
+      );
       if (collapsed.isEmpty) continue;
       final hint = categoryHints[entry.key];
       final inferred = AccountIconRegistry.inferPresetForName(
@@ -1338,10 +1349,10 @@ class TabularImportService {
     if (cleaned.isEmpty || cleaned == '/' || cleaned == '--') return null;
 
     var negative = false;
-    if (cleaned.startsWith('-')) {
+    if (cleaned.startsWith('-') || cleaned.startsWith('－')) {
       negative = true;
       cleaned = cleaned.substring(1).trim();
-    } else if (cleaned.startsWith('+')) {
+    } else if (cleaned.startsWith('+') || cleaned.startsWith('＋')) {
       cleaned = cleaned.substring(1).trim();
     }
     final cents = MoneyParser.tryParseToCents(cleaned);

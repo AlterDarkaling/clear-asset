@@ -26,6 +26,7 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
   final ScrollController _scrollController = ScrollController();
   bool? _lastPaydayEnabled;
   bool _syncingCycles = false;
+  bool _mutatingAdjustment = false;
   String? _lastSyncedSignature;
   Object? _cycleSyncError;
 
@@ -360,10 +361,12 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
           const SizedBox(height: 12),
           FilledButton.icon(
             key: const Key('confirm_salary_button'),
-            onPressed: () => _confirmDefaultSalary(
-              cycleKey: report.cycleKey,
-              salaryCents: config.defaultSalaryCents!,
-            ),
+            onPressed: _mutatingAdjustment
+                ? null
+                : () => _confirmDefaultSalary(
+                      cycleKey: report.cycleKey,
+                      salaryCents: config.defaultSalaryCents!,
+                    ),
             icon: const Icon(Icons.check_circle_outline_rounded),
             label: Text(
               '一键确认本月工资 '
@@ -382,8 +385,19 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
           adjustments: cycleAdjustments,
           masked: masked,
           onAdd: () => _openAddAdjustmentSheet(report.cycleKey),
-          onDelete: (id) =>
-              ref.read(payCycleRepositoryProvider).deleteAdjustment(id),
+          onDelete: (id) async {
+            if (_mutatingAdjustment) return;
+            setState(() => _mutatingAdjustment = true);
+            try {
+              await ref.read(payCycleRepositoryProvider).deleteAdjustment(id);
+            } on Object catch (error) {
+              _showErrorSnack('删除记录失败：$error');
+            } finally {
+              if (mounted) {
+                setState(() => _mutatingAdjustment = false);
+              }
+            }
+          },
         ),
         const SizedBox(height: 16),
         _CycleComparisonChartCard(
@@ -452,30 +466,61 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
     required String cycleKey,
     required int salaryCents,
   }) async {
-    await ref.read(payCycleRepositoryProvider).addAdjustment(
-          cycleKey: cycleKey,
-          type: AdjustmentType.salary,
-          amountCents: salaryCents,
-          label: '本月工资',
-        );
+    if (_mutatingAdjustment) return;
+    setState(() => _mutatingAdjustment = true);
+    try {
+      await ref.read(payCycleRepositoryProvider).addAdjustment(
+            cycleKey: cycleKey,
+            type: AdjustmentType.salary,
+            amountCents: salaryCents,
+            label: '本月工资',
+          );
+    } on Object catch (error) {
+      _showErrorSnack('确认工资失败：$error');
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingAdjustment = false);
+      }
+    }
   }
 
   Future<void> _openAddAdjustmentSheet(String cycleKey) async {
+    if (_mutatingAdjustment) return;
     final result = await _AdjustmentSheet.show(context);
     if (result == null || !mounted) return;
-    await ref.read(payCycleRepositoryProvider).addAdjustment(
-          cycleKey: cycleKey,
-          type: result.type,
-          amountCents: result.amountCents,
-          label: result.label,
-        );
+    setState(() => _mutatingAdjustment = true);
+    try {
+      await ref.read(payCycleRepositoryProvider).addAdjustment(
+            cycleKey: cycleKey,
+            type: result.type,
+            amountCents: result.amountCents,
+            label: result.label,
+          );
+    } on Object catch (error) {
+      _showErrorSnack('添加记录失败：$error');
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingAdjustment = false);
+      }
+    }
   }
 
   void _showErrorSnack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            92 + MediaQuery.paddingOf(context).bottom,
+          ),
+        ),
+      );
   }
 }
 
@@ -529,8 +574,8 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
     int? salaryCents;
     if (rawSalary.isNotEmpty) {
       salaryCents = MoneyParser.tryParseToCents(rawSalary);
-      if (salaryCents == null) {
-        setState(() => _salaryError = '请输入有效金额（非负且最多两位小数）');
+      if (salaryCents == null || salaryCents <= 0) {
+        setState(() => _salaryError = '请输入有效的正数金额，或留空');
         return;
       }
     }
@@ -993,8 +1038,14 @@ class _CycleAdjustmentsCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text('收支与投资划转记录', style: theme.textTheme.titleMedium),
-              const Spacer(),
+              Expanded(
+                child: Text(
+                  '收支与投资划转记录',
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+              const SizedBox(width: 8),
               TextButton.icon(
                 key: const Key('add_adjustment_button'),
                 onPressed: onAdd,
@@ -1213,7 +1264,7 @@ class _CycleComparisonChartCard extends StatelessWidget {
                     bottomTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
-                        reservedSize: 22,
+                        reservedSize: 28,
                         getTitlesWidget: (value, meta) {
                           final idx = value.toInt();
                           if (idx < 0 || idx >= reports.length) {
@@ -1251,7 +1302,7 @@ class _CycleComparisonChartCard extends StatelessWidget {
                             color: reports[i].cycleKey == selectedCycleKey
                                 ? theme.colorScheme.primary
                                 : theme.colorScheme.primary
-                                    .withValues(alpha: 0.42),
+                                    .withValues(alpha: 0.72),
                           ),
                         ],
                       ),

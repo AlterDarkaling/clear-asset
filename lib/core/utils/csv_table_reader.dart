@@ -19,9 +19,16 @@ final class CsvDecodeResult {
 final class CsvTableReader {
   const CsvTableReader._();
 
+  static const int maxFileBytes = 20 * 1024 * 1024;
+  static const int maxRows = 100000;
+  static const int maxColumns = 256;
+
   /// Decodes raw [bytes] trying strict UTF-8 (after stripping optional BOM)
   /// first and falling back to GBK when non-UTF-8 byte sequences appear.
   static CsvDecodeResult detectAndDecode(Uint8List bytes) {
+    if (bytes.length > maxFileBytes) {
+      throw const FormatException('.csv 文件超过 20MB 限制，已拒绝导入');
+    }
     var slice = bytes;
     if (slice.length >= 3 &&
         slice[0] == 0xEF &&
@@ -71,6 +78,9 @@ final class CsvTableReader {
       if (ch == '"') {
         inQuotes = true;
       } else if (ch == ',') {
+        if (currentRow.length >= maxColumns) {
+          throw const FormatException('.csv 列数超过 256 列上限');
+        }
         currentRow.add(cell.toString());
         cell.clear();
       } else if (ch == '\r') {
@@ -79,11 +89,17 @@ final class CsvTableReader {
         }
         currentRow.add(cell.toString());
         cell.clear();
+        if (rows.length >= maxRows) {
+          throw const FormatException('.csv 行数超过 100,000 行上限');
+        }
         rows.add(currentRow);
         currentRow = <String>[];
       } else if (ch == '\n') {
         currentRow.add(cell.toString());
         cell.clear();
+        if (rows.length >= maxRows) {
+          throw const FormatException('.csv 行数超过 100,000 行上限');
+        }
         rows.add(currentRow);
         currentRow = <String>[];
       } else {

@@ -402,6 +402,9 @@ String formatCompactAxisYuan(double yuan, {required bool masked}) {
   if (masked) return '••••••';
   final sign = yuan < 0 ? '-' : '';
   final abs = yuan.abs();
+  if (abs >= 1e8) {
+    return '$sign¥${(abs / 1e8).toStringAsFixed(1)}亿';
+  }
   if (abs >= 10000) {
     return '$sign¥${(abs / 10000).toStringAsFixed(1)}万';
   }

@@ -49,6 +49,7 @@ class AmountText extends StatelessWidget {
     return Text(
       text,
       style: resolvedStyle,
+      semanticsLabel: masked ? '金额已隐藏' : null,
     );
   }
 }

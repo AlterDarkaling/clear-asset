@@ -1,6 +1,7 @@
 import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
@@ -122,7 +123,9 @@ class _ArchivedAccountCard extends ConsumerWidget {
           TextButton(
             key: const Key('confirm_hard_delete_button'),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: semantic.negative),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
             child: const Text('确认删除'),
           ),
         ],
@@ -253,7 +256,7 @@ class _ArchivedAccountCard extends ConsumerWidget {
                       key: Key('hard_delete_${account.id}'),
                       onPressed: () => _hardDelete(context, ref),
                       style: TextButton.styleFrom(
-                        foregroundColor: semantic.negative,
+                        foregroundColor: Theme.of(context).colorScheme.error,
                       ),
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
                       label: const Text('永久删除'),
@@ -284,6 +287,7 @@ class _ArchivedEditLogsSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
+    final masked = ref.watch(amountMaskedProvider);
     final logsAsync = ref.watch(accountEditLogsProvider(account.id));
 
     return ConstrainedBox(
@@ -369,7 +373,10 @@ class _ArchivedEditLogsSheet extends ConsumerWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${MoneyParser.formatCents(log.previousCents)} → ${MoneyParser.formatCents(log.newCents)}',
+                                  masked
+                                      ? '${AmountText.maskedPlaceholder} → ${AmountText.maskedPlaceholder}'
+                                      : '${MoneyParser.formatCents(log.previousCents)} → ${MoneyParser.formatCents(log.newCents)}',
+                                  semanticsLabel: masked ? '变动金额已隐藏' : null,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.onSurface,
                                     fontFeatures: const [
@@ -388,7 +395,10 @@ class _ArchivedEditLogsSheet extends ConsumerWidget {
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            MoneyParser.formatCents(diff, showPlusSign: true),
+                            masked
+                                ? AmountText.maskedPlaceholder
+                                : MoneyParser.formatCents(diff, showPlusSign: true),
+                            semanticsLabel: masked ? '差额已隐藏' : null,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: diffColor,
                               fontWeight: FontWeight.w600,

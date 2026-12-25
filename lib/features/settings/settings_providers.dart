@@ -67,6 +67,31 @@ class DefaultBackupFilePort implements BackupFilePort {
     return savedUri != null;
   }
 
+  static const int maxPickedFileBytes = 20 * 1024 * 1024;
+
+  static Future<Directory> _exportTempDir() async {
+    final tempDir = await getTemporaryDirectory();
+    final dir = Directory('${tempDir.path}/clearasset_exports');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  /// Removes any plaintext temporary backup/CSV/AI-report files written for
+  /// system sharing.
+  static Future<void> clearExportTempCache() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final dir = Directory('${tempDir.path}/clearasset_exports');
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } on Object {
+      // Best-effort temp cache cleanup.
+    }
+  }
+
   @override
   Future<void> shareFile({
     required String fileName,
@@ -74,9 +99,10 @@ class DefaultBackupFilePort implements BackupFilePort {
     required String mimeType,
     String? subject,
   }) async {
-    final tempDir = await getTemporaryDirectory();
+    await clearExportTempCache();
+    final exportDir = await _exportTempDir();
     final safeName = _sanitizeFileName(fileName);
-    final file = File('${tempDir.path}/$safeName');
+    final file = File('${exportDir.path}/$safeName');
     await file.writeAsBytes(bytes, flush: true);
     await SharePlus.instance.share(
       ShareParams(
@@ -95,8 +121,19 @@ class DefaultBackupFilePort implements BackupFilePort {
       type: FileType.any,
     );
     if (picked == null) return null;
-    final bytes = await picked.readAsBytes();
-    return PickedFileData(fileName: picked.name, bytes: bytes);
+    try {
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > maxPickedFileBytes) {
+        throw const FormatException('所选文件超过 20MB 限制，已拒绝读取');
+      }
+      return PickedFileData(fileName: picked.name, bytes: bytes);
+    } finally {
+      try {
+        await FilePicker.clearTemporaryFiles();
+      } on Object {
+        // Ignore on unsupported platforms / test stubs.
+      }
+    }
   }
 }
 

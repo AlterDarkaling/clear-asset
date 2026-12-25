@@ -240,9 +240,8 @@ void main() {
       expect(find.text('净界已锁定'), findsOneWidget);
       expect(find.byKey(const Key('privacy_unlock_button')), findsOneWidget);
 
-      // Attempting to tap NavigationShell tab behind shield does nothing
-      await tester.tap(find.text('图表'), warnIfMissed: false);
-      await tester.pumpAndSettle();
+      // Underlying NavigationShell tabs are offstage & inaccessible behind the shield
+      expect(find.text('图表'), findsNothing);
       expect(find.byKey(const Key('privacy_lock_shield')), findsOneWidget);
 
       // Now allow biometric auth and tap unlock

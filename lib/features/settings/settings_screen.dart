@@ -27,7 +27,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const String _appVersion = '1.3.0';
+  static const String _appVersion = '1.4.0';
   bool _busyBackup = false;
 
   void _showSnackBar(String message) {
@@ -58,10 +58,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _toggleBiometricLock(AppPreferences prefs, bool enabled) async {
     if (enabled) {
-      final supported =
-          await ref.read(biometricAuthenticatorProvider).isSupported();
+      final auth = ref.read(biometricAuthenticatorProvider);
+      final supported = await auth.isSupported();
       if (!supported) {
         _showSnackBar('当前设备不支持或未设置生物识别/锁屏密码');
+        return;
+      }
+      final verified = await auth.authenticate(
+        reason: '验证身份以启用生物识别解锁',
+      );
+      if (!verified) {
+        _showSnackBar('身份验证未通过，未开启生物识别解锁');
         return;
       }
     }
@@ -264,9 +271,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     setState(() => _busyBackup = true);
     try {
-      await ref.read(backupRepositoryProvider).restoreFromJson(rawJson);
+      await ref.read(backupRepositoryProvider).restoreFromJson(
+            rawJson,
+            todayKey: ref.read(todayKeyProvider),
+          );
       ref.invalidate(todayKeyProvider);
-      _showSnackBar('备份恢复成功');
+      ref.invalidate(selectedCycleKeyProvider);
+      ref.invalidate(includeExcludedAccountsProvider);
+      _showSnackBar('备份恢复成功（为防设备锁死，生物识别锁已重置为关闭）');
     } on BackupValidationException catch (e) {
       _showSnackBar('备份文件校验失败：${e.message}');
     } on Object catch (error) {
@@ -356,6 +368,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ref.invalidate(selectedCycleKeyProvider);
       ref.invalidate(includeExcludedAccountsProvider);
       if (scope == ClearDataScope.allLocalData) {
+        if (ref.read(backupPortProvider) is DefaultBackupFilePort) {
+          await DefaultBackupFilePort.clearExportTempCache();
+        }
         ref.invalidate(todayKeyProvider);
       }
       _showSnackBar(
@@ -421,6 +436,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final semantic = SemanticColors.of(context);
     final prefsAsync = ref.watch(appPreferencesProvider);
     final paydayAsync = ref.watch(paydayConfigProvider);
+    final masked = ref.watch(amountMaskedProvider);
     final archivedCount =
         ref.watch(archivedAccountsProvider).value?.length ?? 0;
 
@@ -572,9 +588,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   key: const Key('payday_settings_tile'),
                   leading: const Icon(Icons.calendar_month_outlined),
                   title: const Text('发薪日设置'),
-                  subtitle: Text(_describePaydayConfig(paydayConfig)),
+                  subtitle: Text(
+                    paydayAsync.hasError
+                        ? '加载失败，请稍后重试'
+                        : _describePaydayConfig(paydayConfig, masked: masked),
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _openPaydaySettings(paydayConfig),
+                  onTap: (paydayAsync.isLoading || paydayAsync.hasError)
+                      ? null
+                      : () => _openPaydaySettings(paydayConfig),
                 ),
               ],
             ),
@@ -694,7 +716,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  static String _describePaydayConfig(PaydayConfig config) {
+  static String _describePaydayConfig(
+    PaydayConfig config, {
+    required bool masked,
+  }) {
     if (!config.paydayEnabled) {
       return '未开启发薪周期推算';
     }
@@ -703,9 +728,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         : '每月 ${config.paydayDay ?? 1} 日';
     final weekendDesc =
         config.shiftWeekendToFriday ? '（遇周末提前至周五）' : '';
-    final salaryDesc = config.defaultSalaryCents != null
-        ? ' · 默认月薪 ${MoneyParser.formatCents(config.defaultSalaryCents!)}'
-        : '';
+    final salaryDesc =
+        config.defaultSalaryCents != null && config.defaultSalaryCents! > 0
+            ? ' · 默认月薪 ${masked ? '••••••' : MoneyParser.formatCents(config.defaultSalaryCents!)}'
+            : '';
     return '$dayDesc$weekendDesc$salaryDesc';
   }
 }
@@ -856,7 +882,7 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
     _shiftWeekend = widget.initialConfig.shiftWeekendToFriday;
     final salaryCents = widget.initialConfig.defaultSalaryCents;
     _salaryController = TextEditingController(
-      text: salaryCents != null
+      text: salaryCents != null && salaryCents > 0
           ? '${salaryCents ~/ 100}.${salaryCents.remainder(100).toString().padLeft(2, '0')}'
           : '',
     );
@@ -1001,6 +1027,7 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
                 TextField(
                   key: const Key('settings_payday_salary_field'),
                   controller: _salaryController,
+                  obscureText: ref.watch(amountMaskedProvider),
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
@@ -1320,7 +1347,7 @@ class _ClearDataDialogState extends State<_ClearDataDialog> {
           key: const Key('clear_data_confirm_button'),
           style: FilledButton.styleFrom(
             backgroundColor: errorColor,
-            foregroundColor: Colors.white,
+            foregroundColor: theme.colorScheme.onError,
           ),
           onPressed: () => Navigator.of(context).pop(
             _ClearDialogResult(scope: _selectedScope),

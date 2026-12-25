@@ -160,6 +160,11 @@ class BackupRepository {
         _uuid = uuid ?? const Uuid();
 
   static const int currentSchemaVersion = 1;
+  static const int maxJsonBytes = 20 * 1024 * 1024;
+  static const int maxRowsPerTable = 100000;
+  static const int maxCents = 1000000000000000; // 10 trillion yuan
+  static const String minAllowedDateKey = '1970-01-01';
+  static final RegExp _cycleKeyPattern = RegExp(r'^\d{4}-(0[1-9]|1[0-2])$');
 
   static const JsonEncoder _prettyJson = JsonEncoder.withIndent('  ');
   static final RegExp _isoTimestampPrefixPattern = RegExp(
@@ -287,27 +292,27 @@ class BackupRepository {
   /// Throws [BackupValidationException] on malformed JSON, unsupported
   /// `schemaVersion`, invalid enum/date/money fields, duplicate primary keys,
   /// or broken foreign-key references.
-  Future<BackupSummary> validateJson(String rawJson) async {
-    final parsed = _parseAndValidate(rawJson);
+  Future<BackupSummary> validateJson(
+    String rawJson, {
+    String? todayKey,
+  }) async {
+    final parsed = _parseAndValidate(rawJson, todayKey: todayKey);
     return parsed.summary;
   }
 
   /// Returns current record counts across accounts, snapshots, edit logs, and
   /// pay-cycle adjustments for clear-data preview dialogs.
   Future<CurrentDataStats> getCurrentDataStats() async {
+    Future<int> countTable<T extends Table, D>(TableInfo<T, D> table) async {
+      return await table.count().getSingle();
+    }
+
     return _db.transaction(() async {
-      final accountCount = (await _db.select(_db.accounts).get()).length;
-      final snapshotCount =
-          (await _db.select(_db.balanceSnapshots).get()).length;
-      final editLogCount =
-          (await _db.select(_db.balanceEditLogs).get()).length;
-      final adjustmentCount =
-          (await _db.select(_db.cycleAdjustments).get()).length;
       return CurrentDataStats(
-        accountCount: accountCount,
-        snapshotCount: snapshotCount,
-        editLogCount: editLogCount,
-        adjustmentCount: adjustmentCount,
+        accountCount: await countTable(_db.accounts),
+        snapshotCount: await countTable(_db.balanceSnapshots),
+        editLogCount: await countTable(_db.balanceEditLogs),
+        adjustmentCount: await countTable(_db.cycleAdjustments),
       );
     });
   }
@@ -330,8 +335,28 @@ class BackupRepository {
 
   /// Validates [rawJson] in memory and replaces all 6 SQLite tables inside a
   /// single atomic transaction.
-  Future<void> restoreFromJson(String rawJson) async {
-    final parsed = _parseAndValidate(rawJson);
+  ///
+  /// Resets `biometric_lock_enabled` to `false` by default because biometric /
+  /// passcode enrollment is device-local; restoring a locked backup onto a
+  /// device without credentials would otherwise lock the user out.
+  Future<void> restoreFromJson(
+    String rawJson, {
+    String? todayKey,
+    bool resetBiometricLock = true,
+  }) async {
+    final parsed = _parseAndValidate(rawJson, todayKey: todayKey);
+    final sanitizedSettings = resetBiometricLock
+        ? parsed.appSettings
+            .map(
+              (s) => s.key == 'biometric_lock_enabled'
+                  ? const AppSettingRow(
+                      key: 'biometric_lock_enabled',
+                      value: 'false',
+                    )
+                  : s,
+            )
+            .toList(growable: false)
+        : parsed.appSettings;
 
     await _db.transaction(() async {
       await _deleteTables(ClearDataScope.allLocalData);
@@ -352,8 +377,8 @@ class BackupRepository {
         if (parsed.cycleAdjustments.isNotEmpty) {
           batch.insertAll(_db.cycleAdjustments, parsed.cycleAdjustments);
         }
-        if (parsed.appSettings.isNotEmpty) {
-          batch.insertAll(_db.appSettings, parsed.appSettings);
+        if (sanitizedSettings.isNotEmpty) {
+          batch.insertAll(_db.appSettings, sanitizedSettings);
         }
       });
     });
@@ -509,7 +534,9 @@ class BackupRepository {
 
     return _db.transaction(() async {
       final existingAccounts = await _getOrderedAccounts();
-      final existingAccountIds = existingAccounts.map((a) => a.id).toSet();
+      final existingById = <String, AccountRow>{
+        for (final a in existingAccounts) a.id: a,
+      };
       var nextSortOrder = existingAccounts.isEmpty
           ? 0
           : existingAccounts
@@ -522,59 +549,79 @@ class BackupRepository {
         for (final s in existingSnapshots)
           (s.accountId, s.recordDate): s.balanceCents,
       };
-      final timelineByAccount = <String, Map<String, int>>{};
+      final timelineByAccount = <String, List<({String date, int cents})>>{};
       for (final s in existingSnapshots) {
-        timelineByAccount.putIfAbsent(s.accountId, () => <String, int>{})[
-            s.recordDate] = s.balanceCents;
+        timelineByAccount
+            .putIfAbsent(s.accountId, () => <({String date, int cents})>[])
+            .add((date: s.recordDate, cents: s.balanceCents));
+      }
+      for (final list in timelineByAccount.values) {
+        list.sort((a, b) => a.date.compareTo(b.date));
       }
 
       var createdAccounts = 0;
       var writtenSnapshots = 0;
       var skippedConflicts = 0;
+      final newAccounts = <AccountsCompanion>[];
+      final newSnapshots = <BalanceSnapshotsCompanion>[];
+      final newLogs = <BalanceEditLogsCompanion>[];
 
       for (final plan in plans) {
-        if (plan.snapshots.isEmpty) continue;
+        // Validate & filter snapshots BEFORE creating any account (no ghost accounts).
+        final deduped = <String, ImportedDaySnapshot>{};
+        for (final s in plan.snapshots) {
+          if (s.balanceCents < 0 || s.balanceCents > maxCents) continue;
+          DateKey.parse(s.dateKey);
+          if (s.dateKey.compareTo(minAllowedDateKey) < 0 ||
+              DateKey.isAfter(s.dateKey, effectiveTodayKey)) {
+            continue;
+          }
+          deduped[s.dateKey] = s;
+        }
+        if (deduped.isEmpty) continue;
 
         final String targetAccountId;
-        if (plan.existingAccountId != null &&
-            existingAccountIds.contains(plan.existingAccountId)) {
-          targetAccountId = plan.existingAccountId!;
+        if (plan.existingAccountId != null) {
+          final existing = existingById[plan.existingAccountId!];
+          if (existing == null) {
+            throw StateError('目标账户已不存在，请重新选择映射账户');
+          }
+          if (existing.isArchived) {
+            throw StateError('无法导入到已归档账户“${existing.name}”，请先恢复或选择其他账户');
+          }
+          targetAccountId = existing.id;
         } else {
           final trimmedName = plan.newAccountName.trim();
           if (trimmedName.isEmpty) continue;
           targetAccountId = _uuid.v4();
-          await _db.into(_db.accounts).insert(
-                AccountsCompanion.insert(
-                  id: targetAccountId,
-                  name: trimmedName,
-                  category: plan.category.storageValue,
-                  iconKey: plan.iconKey,
-                  accentColor: plan.accentColor,
-                  sortOrder: Value(nextSortOrder++),
-                  includeInTotal: const Value(true),
-                  createdAt: timestamp,
-                ),
-              );
-          existingAccountIds.add(targetAccountId);
+          newAccounts.add(
+            AccountsCompanion.insert(
+              id: targetAccountId,
+              name: trimmedName,
+              category: plan.category.storageValue,
+              iconKey: plan.iconKey,
+              accentColor: plan.accentColor,
+              sortOrder: Value(nextSortOrder++),
+              includeInTotal: const Value(true),
+              createdAt: timestamp,
+            ),
+          );
           createdAccounts++;
         }
 
-        final accountTimeline = timelineByAccount.putIfAbsent(
-          targetAccountId,
-          () => <String, int>{},
-        );
-
-        final deduped = <String, ImportedDaySnapshot>{
-          for (final s in plan.snapshots)
-            if (s.balanceCents >= 0) s.dateKey: s,
-        };
+        final sortedExisting =
+            timelineByAccount[targetAccountId] ?? const <({String date, int cents})>[];
+        var existingCursor = 0;
+        int? latestPriorBalance;
         final sortedDates = deduped.keys.toList()..sort();
 
         for (final dateKey in sortedDates) {
-          DateKey.parse(dateKey);
-          if (DateKey.isAfter(dateKey, effectiveTodayKey)) {
-            continue;
+          while (existingCursor < sortedExisting.length &&
+              sortedExisting[existingCursor].date.compareTo(dateKey) < 0) {
+            latestPriorBalance = sortedExisting[existingCursor].cents;
+            existingCursor++;
           }
+
           final snapshot = deduped[dateKey]!;
           final nextCents = snapshot.balanceCents;
           final pair = (targetAccountId, dateKey);
@@ -583,6 +630,7 @@ class BackupRepository {
           if (existingSameDay != null &&
               conflictPolicy == ImportConflictPolicy.fillEmptyDatesOnly) {
             skippedConflicts++;
+            latestPriorBalance = existingSameDay;
             continue;
           }
 
@@ -590,15 +638,6 @@ class BackupRepository {
           if (existingSameDay != null) {
             previousCents = existingSameDay;
           } else {
-            var latestPriorDate = '';
-            int? latestPriorBalance;
-            for (final entry in accountTimeline.entries) {
-              if (entry.key.compareTo(dateKey) < 0 &&
-                  entry.key.compareTo(latestPriorDate) > 0) {
-                latestPriorDate = entry.key;
-                latestPriorBalance = entry.value;
-              }
-            }
             previousCents = latestPriorBalance ??
                 (snapshot.previousBalanceCents != null &&
                         snapshot.previousBalanceCents! >= 0
@@ -606,31 +645,44 @@ class BackupRepository {
                     : 0);
           }
 
-          await _db.into(_db.balanceSnapshots).insertOnConflictUpdate(
-                BalanceSnapshotsCompanion.insert(
-                  accountId: targetAccountId,
-                  recordDate: dateKey,
-                  balanceCents: nextCents,
-                  updatedAt: timestamp,
-                ),
-              );
-
-          await _db.into(_db.balanceEditLogs).insert(
-                BalanceEditLogsCompanion.insert(
-                  id: _uuid.v4(),
-                  accountId: targetAccountId,
-                  recordDate: dateKey,
-                  previousCents: previousCents,
-                  newCents: nextCents,
-                  editedAt: timestamp,
-                  note: Value('导入 · $cleanedLabel'),
-                ),
-              );
+          newSnapshots.add(
+            BalanceSnapshotsCompanion.insert(
+              accountId: targetAccountId,
+              recordDate: dateKey,
+              balanceCents: nextCents,
+              updatedAt: timestamp,
+            ),
+          );
+          newLogs.add(
+            BalanceEditLogsCompanion.insert(
+              id: _uuid.v4(),
+              accountId: targetAccountId,
+              recordDate: dateKey,
+              previousCents: previousCents,
+              newCents: nextCents,
+              editedAt: timestamp,
+              note: Value('导入 · $cleanedLabel'),
+            ),
+          );
 
           existingBalanceByPair[pair] = nextCents;
-          accountTimeline[dateKey] = nextCents;
+          latestPriorBalance = nextCents;
           writtenSnapshots++;
         }
+      }
+
+      if (newAccounts.isNotEmpty || newSnapshots.isNotEmpty) {
+        await _db.batch((batch) {
+          if (newAccounts.isNotEmpty) {
+            batch.insertAll(_db.accounts, newAccounts);
+          }
+          if (newSnapshots.isNotEmpty) {
+            batch.insertAllOnConflictUpdate(_db.balanceSnapshots, newSnapshots);
+          }
+          if (newLogs.isNotEmpty) {
+            batch.insertAll(_db.balanceEditLogs, newLogs);
+          }
+        });
       }
 
       return TabularImportResult(
@@ -651,7 +703,16 @@ class BackupRepository {
         .get();
   }
 
-  static _ValidatedBackupPayload _parseAndValidate(String rawJson) {
+  static _ValidatedBackupPayload _parseAndValidate(
+    String rawJson, {
+    String? todayKey,
+  }) {
+    if (utf8.encode(rawJson).length > maxJsonBytes) {
+      throw const BackupValidationException(
+        'Backup file exceeds maximum allowed size (20 MB)',
+      );
+    }
+    final effectiveTodayKey = todayKey ?? DateKey.today();
     final Object? decoded;
     try {
       decoded = jsonDecode(rawJson);
@@ -686,6 +747,7 @@ class BackupRepository {
     final balanceSnapshots = _parseSnapshots(
       _requireObjectList(decoded, 'balanceSnapshots'),
       parsedAccounts.ids,
+      todayKey: effectiveTodayKey,
     );
     final balanceEditLogs = _parseEditLogs(
       _requireObjectList(decoded, 'balanceEditLogs'),
@@ -782,8 +844,9 @@ class BackupRepository {
 
   static List<BalanceSnapshotRow> _parseSnapshots(
     List<Map<String, dynamic>> rawSnapshots,
-    Set<String> accountIds,
-  ) {
+    Set<String> accountIds, {
+    required String todayKey,
+  }) {
     final snapshotKeys = <String>{};
     final balanceSnapshots = <BalanceSnapshotRow>[];
     for (var i = 0; i < rawSnapshots.length; i++) {
@@ -795,7 +858,13 @@ class BackupRepository {
           'Orphan snapshot accountId "$accountId" at $ctx',
         );
       }
-      final recordDate = _requireDateKey(item, 'recordDate', ctx);
+      final recordDate = _requireDateKey(
+        item,
+        'recordDate',
+        ctx,
+        minDate: minAllowedDateKey,
+        maxDate: todayKey,
+      );
       final pk = '$accountId\x00$recordDate';
       if (!snapshotKeys.add(pk)) {
         throw BackupValidationException(
@@ -878,14 +947,29 @@ class BackupRepository {
       final item = rawPayCycles[i];
       final ctx = 'payCycles[$i]';
       final cycleKey = _requireNonEmptyString(item, 'cycleKey', ctx);
+      if (!_cycleKeyPattern.hasMatch(cycleKey)) {
+        throw BackupValidationException(
+          'Invalid pay cycle key "$cycleKey" at $ctx (expected YYYY-MM)',
+        );
+      }
       if (!cycleKeys.add(cycleKey)) {
         throw BackupValidationException(
           'Duplicate pay cycle key "$cycleKey" at $ctx',
         );
       }
 
-      final startDate = _requireDateKey(item, 'startDate', ctx);
-      final endDate = _requireDateKey(item, 'endDate', ctx);
+      final startDate = _requireDateKey(
+        item,
+        'startDate',
+        ctx,
+        minDate: minAllowedDateKey,
+      );
+      final endDate = _requireDateKey(
+        item,
+        'endDate',
+        ctx,
+        minDate: minAllowedDateKey,
+      );
       if (DateKey.isAfter(startDate, endDate)) {
         throw BackupValidationException(
           'Pay cycle startDate "$startDate" is after endDate "$endDate" at $ctx',
@@ -901,6 +985,18 @@ class BackupRepository {
           isManualOverride: isManualOverride,
         ),
       );
+    }
+
+    // Reject overlapping pay cycles.
+    final sortedCycles = List<PayCycleRow>.of(payCycles)
+      ..sort((a, b) => a.startDate.compareTo(b.startDate));
+    for (var i = 1; i < sortedCycles.length; i++) {
+      if (!DateKey.isAfter(sortedCycles[i].startDate, sortedCycles[i - 1].endDate)) {
+        throw BackupValidationException(
+          'Overlapping pay cycles "${sortedCycles[i - 1].cycleKey}" and '
+          '"${sortedCycles[i].cycleKey}"',
+        );
+      }
     }
     return (rows: payCycles, keys: cycleKeys);
   }
@@ -970,7 +1066,17 @@ class BackupRepository {
     'payday_enabled',
     'payday_is_last_day',
     'payday_shift_weekend_to_friday',
-    'payday_shift_weekend',
+  };
+  static const Set<String> _allowedSettingKeys = {
+    'theme_mode',
+    'gain_loss_scheme',
+    'hide_amounts_on_launch',
+    'biometric_lock_enabled',
+    'payday_enabled',
+    'payday_day',
+    'payday_is_last_day',
+    'payday_shift_weekend_to_friday',
+    'payday_default_salary_cents',
   };
   static final RegExp _unsignedDigitsPattern = RegExp(r'^\d+$');
 
@@ -984,12 +1090,22 @@ class BackupRepository {
       final item = rawSettings[i];
       final ctx = 'appSettings[$i]';
       final key = _requireNonEmptyString(item, 'key', ctx);
+      if (!_allowedSettingKeys.contains(key)) {
+        throw BackupValidationException(
+          'Unknown appSetting key "$key" at $ctx',
+        );
+      }
       if (!settingKeys.add(key)) {
         throw BackupValidationException(
           'Duplicate appSetting key "$key" at $ctx',
         );
       }
       final value = _requireString(item, 'value', ctx);
+      if (value.length > 256) {
+        throw BackupValidationException(
+          'appSetting "$key" value exceeds maximum length at $ctx',
+        );
+      }
       _validateSettingValue(key: key, value: value, ctx: ctx);
 
       settingsMap[key] = value;
@@ -1078,6 +1194,11 @@ class BackupRepository {
       );
     }
 
+    if (rawList.length > maxRowsPerTable) {
+      throw BackupValidationException(
+        'Section "$key" exceeds maximum allowed row count ($maxRowsPerTable)',
+      );
+    }
     final result = <Map<String, dynamic>>[];
     for (var i = 0; i < rawList.length; i++) {
       final element = rawList[i];
@@ -1144,6 +1265,12 @@ class BackupRepository {
         'Field $ctx.$key must be non-negative (got $value)',
       );
     }
+    if (value.abs() > maxCents &&
+        (key.endsWith('Cents') || key.contains('cents'))) {
+      throw BackupValidationException(
+        'Field $ctx.$key exceeds safe monetary bounds (got $value)',
+      );
+    }
     return value;
   }
 
@@ -1161,14 +1288,26 @@ class BackupRepository {
   static String _requireDateKey(
     Map<String, dynamic> map,
     String key,
-    String ctx,
-  ) {
+    String ctx, {
+    String? minDate,
+    String? maxDate,
+  }) {
     final value = _requireNonEmptyString(map, key, ctx);
     try {
       DateKey.parse(value);
     } on FormatException catch (e) {
       throw BackupValidationException(
         'Invalid date at $ctx.$key: ${e.message}',
+      );
+    }
+    if (minDate != null && value.compareTo(minDate) < 0) {
+      throw BackupValidationException(
+        'Date at $ctx.$key ($value) is earlier than allowed minimum ($minDate)',
+      );
+    }
+    if (maxDate != null && value.compareTo(maxDate) > 0) {
+      throw BackupValidationException(
+        'Date at $ctx.$key ($value) cannot be in the future after $maxDate',
       );
     }
     return value;
@@ -1180,8 +1319,7 @@ class BackupRepository {
     String ctx,
   ) {
     final value = _requireNonEmptyString(map, key, ctx);
-    _validateTimestampString(value, '$ctx.$key');
-    return value;
+    return _validateAndNormalizeTimestamp(value, '$ctx.$key');
   }
 
   static String? _optionalDateOrTimestamp(
@@ -1206,11 +1344,13 @@ class BackupRepository {
       }
       return value;
     }
-    _validateTimestampString(value, '$ctx.$key');
-    return value;
+    return _validateAndNormalizeTimestamp(value, '$ctx.$key');
   }
 
-  static void _validateTimestampString(String value, String fieldPath) {
+  static String _validateAndNormalizeTimestamp(
+    String value,
+    String fieldPath,
+  ) {
     if (value != value.trim() || !_isoTimestampPrefixPattern.hasMatch(value)) {
       throw BackupValidationException(
         'Invalid ISO-8601 timestamp at $fieldPath: "$value"',
@@ -1223,11 +1363,13 @@ class BackupRepository {
         'Invalid calendar date at $fieldPath: ${e.message}',
       );
     }
-    if (DateTime.tryParse(value) == null) {
+    final parsed = DateTime.tryParse(value);
+    if (parsed == null) {
       throw BackupValidationException(
         'Invalid timestamp at $fieldPath: "$value"',
       );
     }
+    return DateKey.formatUtcTimestamp(parsed);
   }
 
   static String _formatCsvYuan(int cents) {

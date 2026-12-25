@@ -129,29 +129,41 @@ class _IncludeExcludedTogglePill extends StatelessWidget {
     final semantic = SemanticColors.of(context);
     final accent = theme.colorScheme.primary;
 
-    return InkWell(
-      key: const Key('analytics_include_excluded_toggle'),
-      borderRadius: BorderRadius.circular(14),
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected
-              ? accent.withValues(alpha: 0.14)
-              : semantic.cardBackground,
+    return Semantics(
+      button: true,
+      toggled: selected,
+      label: '包含未计入总资产的账户',
+      excludeSemantics: true,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 40),
+        child: InkWell(
+          key: const Key('analytics_include_excluded_toggle'),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? accent : semantic.cardBorder,
-            width: 1,
-          ),
-        ),
-        child: Text(
-          '含未计入',
-          style: theme.textTheme.labelMedium?.copyWith(
-            fontSize: 12,
-            color: selected ? accent : theme.colorScheme.onSurfaceVariant,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          onTap: onTap,
+          child: Center(
+            widthFactor: 1,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: selected
+                    ? accent.withValues(alpha: 0.14)
+                    : semantic.cardBackground,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected ? accent : theme.colorScheme.outline,
+                  width: 1,
+                ),
+              ),
+              child: Text(
+                '含未计入',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontSize: 12,
+                  color: selected ? accent : theme.colorScheme.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ),
           ),
         ),
       ),

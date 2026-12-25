@@ -33,6 +33,14 @@ class BalanceSnapshots extends Table {
 }
 
 @DataClassName('BalanceEditLogRow')
+@TableIndex(
+  name: 'idx_balance_edit_logs_account_edited',
+  columns: {#accountId, #editedAt},
+)
+@TableIndex(
+  name: 'idx_balance_edit_logs_account_date_edited',
+  columns: {#accountId, #recordDate, #editedAt},
+)
 class BalanceEditLogs extends Table {
   TextColumn get id => text()();
   TextColumn get accountId =>
@@ -60,6 +68,10 @@ class PayCycles extends Table {
 }
 
 @DataClassName('CycleAdjustmentRow')
+@TableIndex(
+  name: 'idx_cycle_adjustments_cycle_created',
+  columns: {#cycleKey, #createdAt},
+)
 class CycleAdjustments extends Table {
   TextColumn get id => text()();
   TextColumn get cycleKey =>
@@ -98,7 +110,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.defaults() : super(driftDatabase(name: 'clear_asset'));
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -108,6 +120,11 @@ class AppDatabase extends _$AppDatabase {
         onUpgrade: (Migrator m, int from, int to) async {
           if (from < 2) {
             await m.addColumn(accounts, accounts.includeInTotal);
+          }
+          if (from < 3) {
+            await m.createIndex(idxBalanceEditLogsAccountEdited);
+            await m.createIndex(idxBalanceEditLogsAccountDateEdited);
+            await m.createIndex(idxCycleAdjustmentsCycleCreated);
           }
         },
         beforeOpen: (OpeningDetails details) async {

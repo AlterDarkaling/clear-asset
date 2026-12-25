@@ -54,21 +54,30 @@ final class AppTheme {
         ? const ColorScheme.dark()
         : const ColorScheme.light();
 
+    final onAccent = isDark ? AppColors.darkScaffoldBackground : Colors.white;
+    final onErrorColor =
+        isDark ? AppColors.darkScaffoldBackground : Colors.white;
+    final inputOutline =
+        isDark ? AppColors.darkOutline : AppColors.lightOutline;
+
     final colorScheme = baseColorScheme.copyWith(
       primary: accent,
-      onPrimary: Colors.white,
+      onPrimary: onAccent,
       primaryContainer: accent.withValues(alpha: 0.14),
       onPrimaryContainer: accent,
       secondary: accent,
-      onSecondary: Colors.white,
+      onSecondary: onAccent,
       secondaryContainer: accent.withValues(alpha: 0.14),
       onSecondaryContainer: accent,
       surface: cardBackground,
+      surfaceContainerHigh: cardBackground,
+      surfaceContainerHighest: scaffoldBackground,
       onSurface: textPrimary,
       onSurfaceVariant: textSecondary,
-      outline: cardBorder,
+      outline: inputOutline,
+      outlineVariant: cardBorder,
       error: error,
-      onError: Colors.white,
+      onError: onErrorColor,
     );
 
     return ThemeData(

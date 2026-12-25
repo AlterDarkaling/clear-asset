@@ -130,9 +130,11 @@ final allSnapshotsProvider = StreamProvider<List<BalanceSnapshotRow>>((ref) {
 });
 
 final accountEditLogsProvider =
-    StreamProvider.family<List<BalanceEditLogRow>, String>((ref, accountId) {
-  return ref.watch(snapshotRepositoryProvider).watchEditLogs(accountId);
-});
+    StreamProvider.autoDispose.family<List<BalanceEditLogRow>, String>(
+  (ref, accountId) {
+    return ref.watch(snapshotRepositoryProvider).watchEditLogs(accountId);
+  },
+);
 
 AsyncValue<R> _combineAsync2<A, B, R>(
   AsyncValue<A> first,

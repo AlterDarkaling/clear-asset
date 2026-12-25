@@ -1,6 +1,7 @@
 import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/features/assets/account_category_picker_screen.dart';
@@ -108,6 +109,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     final trimmedName = _nameController.text.trim();
     if (trimmedName.isEmpty) {
       setState(() => _nameError = '请输入账户名称');
@@ -202,18 +204,23 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   }
 
   Future<void> _confirmArchive() async {
+    if (_submitting) return;
     final existing = widget.existingAccount;
     if (existing == null) return;
 
+    final masked = ref.read(amountMaskedProvider);
     final balanceCents = _resolveCurrentBalanceCents();
     final isNonZero = balanceCents > 0;
+    final formattedBalance = masked
+        ? AmountText.maskedPlaceholder
+        : MoneyParser.formatCents(balanceCents);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('归档账户'),
         content: Text(
           isNonZero
-              ? '当前账户仍有余额 ${MoneyParser.formatCents(balanceCents)}。归档将在今日写入清零快照并隐藏该账户，归档日之前的历史曲线不受影响。'
+              ? '当前账户仍有余额 $formattedBalance。归档将在今日写入清零快照并隐藏该账户，归档日之前的历史曲线不受影响。'
               : '归档后该账户将从首页隐藏，历史快照与变动记录仍保留。',
         ),
         actions: [
@@ -251,10 +258,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   }
 
   Future<void> _confirmHardDelete() async {
+    if (_submitting) return;
     final existing = widget.existingAccount;
     if (existing == null) return;
 
-    final semantic = SemanticColors.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -269,7 +276,9 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: semantic.negative),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
             child: const Text('确认删除'),
           ),
         ],
@@ -334,7 +343,12 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
       ),
       body: ListView(
         key: const Key('account_form_list'),
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          36 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           Text(
             '账户图标',
@@ -455,6 +469,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
             TextField(
               key: const Key('account_initial_balance_field'),
               controller: _initialBalanceController,
+              obscureText: ref.watch(amountMaskedProvider),
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
@@ -520,7 +535,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
               onPressed: _submitting ? null : _confirmHardDelete,
               style: TextButton.styleFrom(
                 minimumSize: const Size.fromHeight(44),
-                foregroundColor: semantic.negative,
+                foregroundColor: theme.colorScheme.error,
               ),
               child: const Text('永久删除'),
             ),

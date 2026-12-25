@@ -131,5 +131,24 @@ void main() {
       expect(rows[1][3], '42.50');
       expect(rows[1][4], '零钱');
     });
+
+    test('rejects crafted sparse column references (DoS protection)', () {
+      final bytes = _buildSyntheticXlsx(
+        sharedStrings: const [],
+        sheetXml:
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData>'
+            '<row r="1">'
+            '<c r="ZZZZZ1"><v>1</v></c>'
+            '</row>'
+            '</sheetData>'
+            '</worksheet>',
+      );
+      expect(
+        () => XlsxTableReader.readRows(bytes),
+        throwsA(isA<XlsxFormatException>()),
+      );
+    });
   });
 }

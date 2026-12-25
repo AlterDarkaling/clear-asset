@@ -745,25 +745,31 @@ class _MacroStructurePieCard extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            centerTitle,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              fontSize: 11,
-                            ),
+                      SizedBox(
+                        width: 76,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                centerTitle,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 11,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              AmountText(
+                                centerCents,
+                                masked: masked,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: theme.colorScheme.onSurface,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 2),
-                          AmountText(
-                            centerCents,
-                            masked: masked,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: theme.colorScheme.onSurface,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ],
                   ),
@@ -896,26 +902,33 @@ class _MonthlyStackedBarCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text('资产与负债演进', style: theme.textTheme.titleMedium),
-              const Spacer(),
-              _ColorLegendDot(
-                color: semantic.liquid,
-                label: AssetCategory.liquid.displayName,
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _ColorLegendDot(
+                    color: semantic.liquid,
+                    label: AssetCategory.liquid.displayName,
+                  ),
+                  _ColorLegendDot(
+                    color: semantic.investment,
+                    label: AssetCategory.investment.displayName,
+                  ),
+                  if (hasAnyLiability)
+                    _ColorLegendDot(
+                      color: semantic.liability,
+                      label: AssetCategory.liability.displayName,
+                    ),
+                ],
               ),
-              const SizedBox(width: 8),
-              _ColorLegendDot(
-                color: semantic.investment,
-                label: AssetCategory.investment.displayName,
-              ),
-              if (hasAnyLiability) ...[
-                const SizedBox(width: 8),
-                _ColorLegendDot(
-                  color: semantic.liability,
-                  label: AssetCategory.liability.displayName,
-                ),
-              ],
             ],
           ),
           const SizedBox(height: 16),

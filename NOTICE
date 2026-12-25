@@ -23,11 +23,14 @@ Third-Party Open-Source Vector Icon Collections
 ----------------------------------------------
 Some brand marks bundled under `assets/icons/brands/` are sourced from
 open-source vector icon repositories:
-- Simple Icons (`simple-icons/simple-icons`), licensed under CC0-1.0 Universal.
-- Chinese Bank Vector Icons (`cellier/bank-icon-cn`), used strictly for local
-  bank account identification.
-- Payment Logos (`datatrans/payment-logos`), licensed under CC-BY-SA-4.0
-  (specifically `unionpay.svg`).
-- Chinese brand marks (`log-z/logos` for JD vector logo, and public e-CNY SVG
-  asset), used strictly for local account identification.
+- Simple Icons (`https://github.com/simple-icons/simple-icons`), licensed under
+  CC0-1.0 Universal (`https://creativecommons.org/publicdomain/zero/1.0/`).
+- Chinese Bank Vector Icons (`https://github.com/cellier/bank-icon-cn`), used
+  strictly for local bank account identification.
+- Payment Logos (`https://github.com/datatrans/payment-logos`), licensed under
+  CC-BY-SA-4.0 (`https://creativecommons.org/licenses/by-sa/4.0/`), specifically
+  `assets/icons/brands/unionpay.svg` (bundled unmodified / adapted in container
+  sizing only; remains subject to CC-BY-SA-4.0 rather than MIT).
+- Chinese brand marks (`https://github.com/log-z/logos` for JD vector logo, and
+  public e-CNY SVG asset), used strictly for local account identification.
 

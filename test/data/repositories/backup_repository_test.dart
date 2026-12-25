@@ -217,7 +217,12 @@ void main() {
         await db.delete(db.accounts).go();
         await db.delete(db.appSettings).go();
 
+        // Default restore resets biometric_lock_enabled to false (prevents device lockout).
         await backupRepo.restoreFromJson(rawJson);
+        expect((await settingsRepo.getPreferences()).biometricLockEnabled, isFalse);
+
+        // Lossless round-trip with resetBiometricLock: false preserves all 6 tables identically.
+        await backupRepo.restoreFromJson(rawJson, resetBiometricLock: false);
 
         final restoredState = await snapshotDbState(db);
         expect(restoredState['accounts'], originalState['accounts']);
@@ -274,7 +279,7 @@ void main() {
         );
         expect(extraId, isNotEmpty);
 
-        await backupRepo.restoreFromJson(backupJson);
+        await backupRepo.restoreFromJson(backupJson, resetBiometricLock: false);
 
         final restoredState = await snapshotDbState(db);
         expect(restoredState['accounts'], expectedState['accounts']);
@@ -638,6 +643,27 @@ void main() {
                   'legacy_acc', '历史招商卡', 'liquid', 'cmb', 1, 0, 0, '2026-01-01T00:00:00Z'
                 )
               ''');
+              rawDb.execute('''
+                CREATE TABLE balance_edit_logs (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+                  record_date TEXT NOT NULL,
+                  previous_cents INTEGER NOT NULL,
+                  new_cents INTEGER NOT NULL,
+                  edited_at TEXT NOT NULL,
+                  note TEXT
+                )
+              ''');
+              rawDb.execute('''
+                CREATE TABLE cycle_adjustments (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  cycle_key TEXT NOT NULL,
+                  type TEXT NOT NULL,
+                  amount_cents INTEGER NOT NULL,
+                  label TEXT,
+                  created_at TEXT NOT NULL
+                )
+              ''');
               rawDb.execute('PRAGMA user_version = 1');
             },
           ),
@@ -782,6 +808,158 @@ void main() {
         expect(result.writtenSnapshots, 1);
         final allSnaps = await snapshotRepo.getAllSnapshots();
         expect(allSnaps.any((s) => s.recordDate == '2099-01-01'), isFalse);
+      },
+    );
+
+    test(
+      'validateJson rejects extreme dates, future snapshots, malformed cycleKey, unknown settings keys, and oversized cents',
+      () async {
+        await seedRichDataset();
+        final baseJson = await backupRepo.exportJson(
+          exportedAt: DateTime.utc(2026, 12, 12, 9, 0),
+        );
+        Map<String, dynamic> decode() =>
+            jsonDecode(baseJson) as Map<String, dynamic>;
+
+        // Extreme historical date (0000-01-01 DoS)
+        final extremeDate = decode();
+        (extremeDate['balanceSnapshots'] as List<dynamic>).first['recordDate'] =
+            '0000-01-01';
+        await expectLater(
+          () => backupRepo.validateJson(
+            jsonEncode(extremeDate),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+
+        // Future snapshot date
+        final futureDate = decode();
+        (futureDate['balanceSnapshots'] as List<dynamic>).first['recordDate'] =
+            '2026-12-13';
+        await expectLater(
+          () => backupRepo.validateJson(
+            jsonEncode(futureDate),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+
+        // Malformed cycleKey
+        final badCycle = decode();
+        badCycle['payCycles'] = [
+          {
+            'cycleKey': 'bad',
+            'startDate': '2026-12-01',
+            'endDate': '2026-12-10',
+            'isManualOverride': false,
+          },
+        ];
+        badCycle['cycleAdjustments'] = <dynamic>[];
+        await expectLater(
+          () => backupRepo.validateJson(
+            jsonEncode(badCycle),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+
+        // Unknown appSettings key
+        final unknownSetting = decode();
+        (unknownSetting['appSettings'] as List<dynamic>).add({
+          'key': 'arbitrary_injected_key',
+          'value': 'evil',
+        });
+        await expectLater(
+          () => backupRepo.validateJson(
+            jsonEncode(unknownSetting),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+
+        // Oversized balanceCents beyond safe bounds
+        final hugeCents = decode();
+        (hugeCents['balanceSnapshots'] as List<dynamic>).first['balanceCents'] =
+            BackupRepository.maxCents + 1;
+        await expectLater(
+          () => backupRepo.validateJson(
+            jsonEncode(hugeCents),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+      },
+    );
+
+    test(
+      'importAccountSnapshots skips ghost accounts with only future/negative snapshots and refuses archived targets',
+      () async {
+        final archivedId = await accountRepo.createAccount(
+          name: '已归档卡',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 10000,
+          initialDateKey: '2026-12-01',
+          now: DateTime(2026, 12, 1, 9),
+        );
+        await accountRepo.archiveAccountWithZero(
+          archivedId,
+          archiveDateKey: '2026-12-05',
+          now: DateTime(2026, 12, 5, 9),
+        );
+
+        final ghostRes = await backupRepo.importAccountSnapshots(
+          plans: const [
+            AccountImportPlan(
+              existingAccountId: null,
+              newAccountName: '幽灵账户',
+              category: AssetCategory.liquid,
+              iconKey: 'bank',
+              accentColor: 0xFF0057CC,
+              snapshots: [
+                ImportedDaySnapshot(dateKey: '2099-01-01', balanceCents: 5000),
+                ImportedDaySnapshot(dateKey: '2026-12-10', balanceCents: -100),
+              ],
+            ),
+          ],
+          conflictPolicy: ImportConflictPolicy.overwriteExistingDates,
+          sourceLabel: '测试',
+          todayKey: '2026-12-12',
+          now: DateTime(2026, 12, 12, 9),
+        );
+        expect(ghostRes.createdAccounts, 0);
+        expect(ghostRes.writtenSnapshots, 0);
+        expect(
+          (await accountRepo.getAllAccounts()).any((a) => a.name == '幽灵账户'),
+          isFalse,
+        );
+
+        await expectLater(
+          () => backupRepo.importAccountSnapshots(
+            plans: [
+              AccountImportPlan(
+                existingAccountId: archivedId,
+                newAccountName: '已归档卡',
+                category: AssetCategory.liquid,
+                iconKey: 'cmb',
+                accentColor: 0xFFE60012,
+                snapshots: const [
+                  ImportedDaySnapshot(
+                    dateKey: '2026-12-10',
+                    balanceCents: 88800,
+                  ),
+                ],
+              ),
+            ],
+            conflictPolicy: ImportConflictPolicy.overwriteExistingDates,
+            sourceLabel: '测试',
+            todayKey: '2026-12-12',
+            now: DateTime(2026, 12, 12, 9),
+          ),
+          throwsStateError,
+        );
       },
     );
   });

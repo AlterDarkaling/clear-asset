@@ -8,6 +8,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+  EXPECTED_CERT_SHA256: '38f02bd23e103aaa7bba275cdb212925e9f0971e4358a3a5eaebf94e1d2d7a84'
+
 jobs:
   analyze-test-build:
     runs-on: ubuntu-latest
@@ -24,8 +31,27 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+
+      - name: Verify tag matches pubspec version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          PUBSPEC_VERSION=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f1)
+          EXPECTED_TAG="v${PUBSPEC_VERSION}"
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::Tag $TAG does not match pubspec.yaml version ($EXPECTED_TAG)."
+            exit 1
+          fi
+          BUILD_NUMBER=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f2)
+          if [ "${BUILD_NUMBER:-0}" -lt 2009 ]; then
+            echo "::error::Android buildNumber ($BUILD_NUMBER) must be >= 2009 to upgrade existing arm64 users (v1.3.0 = 2008)."
+            exit 1
+          fi
+          echo "Verified tag $TAG (build $BUILD_NUMBER)."
 
       - name: Install dependencies
         run: flutter pub get
@@ -45,23 +71,46 @@ jobs:
           STORE_PASSWORD: ${{ secrets.CLEARASSET_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.CLEARASSET_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.CLEARASSET_KEY_ALIAS }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/clearasset-release.jks
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/clearasset-release.jks
+            chmod 600 android/app/clearasset-release.jks
             printf 'storeFile=clearasset-release.jks\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
               "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+            chmod 600 android/key.properties
             echo "Fixed release signing configured."
+          elif [ "$IS_TAG" = "true" ]; then
+            echo "::error::Tag release requires all 4 CLEARASSET_* signing secrets; refusing to fall back to debug signing."
+            exit 1
           else
-            echo "No signing secrets available (fork PR?); falling back to debug signing."
+            echo "No complete signing secrets available (fork PR?); falling back to debug signing."
           fi
 
-      - name: Build Android release APKs (arm64 + universal)
+      - name: Build Android release APKs (arm64 + universal, unified versionCode)
         run: |
-          flutter build apk --release --split-per-abi
-          flutter build apk --release
           mkdir -p build/artifacts
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk build/artifacts/ClearAsset-android-arm64.apk
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk build/artifacts/ClearAsset-android-arm64.apk
+          flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk build/artifacts/ClearAsset-android-universal.apk
+
+      - name: Verify APK signing certificate on release builds
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          for apk in build/artifacts/ClearAsset-android-arm64.apk build/artifacts/ClearAsset-android-universal.apk; do
+            ACTUAL=$("$APKSIGNER" verify --print-certs "$apk" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print tolower($2)}')
+            if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::Certificate mismatch for $apk: got $ACTUAL, expected $EXPECTED_CERT_SHA256"
+              exit 1
+            fi
+            echo "Verified signature for $apk ($ACTUAL)."
+          done
 
       - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v4
@@ -80,6 +129,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -95,8 +145,8 @@ jobs:
       - name: Package unsigned IPA
         run: |
           mkdir -p build/ipa_staging/Payload
-          cp -R build/ios/iphoneos/Runner.app build/ipa_staging/Payload/
-          (cd build/ipa_staging && zip -r -9 ../ClearAsset-ios-unsigned.ipa Payload)
+          ditto build/ios/iphoneos/Runner.app build/ipa_staging/Payload/Runner.app
+          (cd build/ipa_staging && zip -ry -9 ../ClearAsset-ios-unsigned.ipa Payload)
 
       - name: Upload iOS unsigned IPA artifact
         uses: actions/upload-artifact@v4
@@ -132,9 +182,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${{ github.ref_name }}"
-          export TAG
           ARM64_APK="artifacts/ClearAsset-${TAG}-android-arm64.apk"
           UNIV_APK="artifacts/ClearAsset-${TAG}-android-universal.apk"
           IOS_IPA="artifacts/ClearAsset-${TAG}-ios-unsigned.ipa"
@@ -161,14 +211,6 @@ jobs:
           if not commits:
               commits = "- 常规维护与构建更新"
 
-          upgrade_warning = ""
-          if tag == "v1.1.0":
-              upgrade_warning = (
-                  "> ⚠️ **本版本起启用固定正式签名**：旧版（v1.0.x 及更早的 v1.1.0 包）覆盖安装会提示"
-                  "签名冲突/安装失败。请先在旧版 **导出完整备份 (.json)** → 卸载旧版 → 安装本版 → 导入备份。"
-                  "这是最后一次需要卸载，之后所有版本均可直接覆盖升级。\n"
-              )
-
           notes = f"""## 净界 ClearAsset {tag}
 
           **不记繁琐流水，只看真实身价。** 纯本地离线、开源的个人资产快照与发薪周期消费推算工具（Android / iOS）。
@@ -179,21 +221,20 @@ jobs:
 
           | 文件名 | 适用设备 | 说明 |
           | :--- | :--- | :--- |
-          | `ClearAsset-{tag}-android-arm64.apk` | **绝大多数现代安卓手机（推荐）** | 体积精简（约 20MB），适合主流 64 位 Android 设备 |
-          | `ClearAsset-{tag}-android-universal.apk` | 老旧或特殊架构安卓设备 | 全架构兼容包（约 61MB），仅在 `arm64` 无法安装时选用 |
+          | `ClearAsset-{tag}-android-arm64.apk` | **绝大多数现代安卓手机（推荐）** | 体积精简（约 22MB），适合主流 64 位 Android 设备 |
+          | `ClearAsset-{tag}-android-universal.apk` | 老旧或特殊架构安卓设备 | 全架构兼容包（约 64MB），`v1.4.0+` 起与 `arm64` 统一 `versionCode`，可无损互切覆盖升级 |
           | `ClearAsset-{tag}-ios-unsigned.ipa` | **iPhone（需自签安装）** | ⚠️ **未签名包**：无 App Store 签名，请使用 AltStore / SideStore / Sideloadly / 爱思助手 / TrollStore 自签后安装 |
 
           ---
 
           ### ✨ 核心亮点
-          - **自然日余额快照**：按账户逐个手动更新，同日多次调整自动合并为当日最终快照，天然免疫“左手倒右手”。
-          - **三大语义资产分类**：流动资金（微信/支付宝/银行卡/现金）、投资理财（基金/股票）、负债（信用卡/花呗/借款），全整数“分”精确计算。
-          - **多周期图表 & 月度总结**：交互折线走势、大类占比环形图、按月结构演进与账户变动榜。
-          - **发薪周期 · 真实消费推算**：支持固定发薪日/月末发薪 + 遇周末提前至周五规则，通过确认大笔入账自动反推真实消费。
-          - **隐私与数据自主**：100% 本地 SQLite 离线存储，支持浅/深双主题、红绿涨跌切换、指纹/面容锁、切后台毛玻璃遮罩，以及 JSON 备份恢复与 CSV 导出。
+          - **自然日余额快照 & 撤销回滚**：按账户逐个更新，同日多次调整自动合并，支持单条记录回滚/删除与一键撤销。
+          - **三大语义资产分类 & 含未计入对比**：流动资金、投资理财、负债全整数分精确计算，支持单账户关闭「计入总资产」并在图表对比全盘。
+          - **多周期图表、总结 & 账面变化**：7天/30天/按月/按年/全部趋势、按月/按年总结及「距上次记账 / 月初至今」净资产变化。
+          - **发薪周期 · 真实消费推算**：固定发薪日/月末发薪 + 遇周末提前至周五规则，通过确认大笔入账自动反推真实支出。
+          - **数据自主与 AI 分析导出**：100% 本地 SQLite 离线存储（零联网权限），支持无损 JSON 备份恢复、CSV/XLSX 外部账单导入及无 UUID AI 分析报告（`.md` / `.json`）。
 
-          {upgrade_warning}
-          > 💡 **升级前建议**：覆盖安装一般会保留本地数据，但更换测试签名或卸载重装前请务必先在 **「我的 → 导出完整备份 (.json)」** 留存一份备份。
+          > 💡 **升级前建议**：覆盖安装会保留本地数据，但卸载重装前请务必先在 **「我的 → 导出完整备份 (.json)」** 留存一份备份。
 
           ---
 
@@ -205,7 +246,12 @@ jobs:
               f.write("\n".join(line[10:] if line.startswith("          ") else line for line in notes.splitlines()) + "\n")
           PYEOF
 
-          gh release create "$TAG" "$ARM64_APK" "$UNIV_APK" "$IOS_IPA" \
-            --repo "${{ github.repository }}" \
-            --title "净界 ClearAsset ${TAG}" \
-            --notes-file release_notes.md
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARM64_APK" "$UNIV_APK" "$IOS_IPA" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "净界 ClearAsset ${TAG}" --notes-file release_notes.md
+          else
+            gh release create "$TAG" "$ARM64_APK" "$UNIV_APK" "$IOS_IPA" \
+              --repo "$REPO" \
+              --title "净界 ClearAsset ${TAG}" \
+              --notes-file release_notes.md
+          fi

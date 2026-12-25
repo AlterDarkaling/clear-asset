@@ -9,6 +9,7 @@ import 'package:clear_asset/features/assets/account_category_picker_screen.dart'
 import 'package:clear_asset/features/assets/account_form_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:clear_asset/features/assets/balance_edit_sheet.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -639,34 +640,75 @@ class _AccountReorderSheetState extends ConsumerState<_AccountReorderSheet> {
                   onReorderItem: _onReorder,
                   itemBuilder: (context, index) {
                     final item = items[index];
-                    return Container(
+                    return Semantics(
                       key: ValueKey(item.account.id),
-                      margin: const EdgeInsets.only(bottom: 8),
-                      decoration: BoxDecoration(
-                        color: semantic.cardBackground,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: semantic.cardBorder),
-                      ),
-                      child: ListTile(
-                        leading: AccountIcon(
-                          iconKey: item.account.iconKey,
-                          fallbackName: item.account.name,
-                          accentColor: item.account.accentColor,
-                          size: 32,
+                      customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+                        if (index > 0)
+                          const CustomSemanticsAction(label: '上移'): () =>
+                              _onReorder(index, index - 1),
+                        if (index < items.length - 1)
+                          const CustomSemanticsAction(label: '下移'): () =>
+                              _onReorder(index, index + 1),
+                      },
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: BoxDecoration(
+                          color: semantic.cardBackground,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: semantic.cardBorder),
                         ),
-                        title: Text(
-                          item.account.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: ReorderableDragStartListener(
-                          index: index,
-                          child: Padding(
-                            padding: const EdgeInsets.all(6),
-                            child: Icon(
-                              Icons.drag_handle_rounded,
-                              key: Key('reorder_handle_${item.account.id}'),
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
+                        child: ListTile(
+                          leading: AccountIcon(
+                            iconKey: item.account.iconKey,
+                            fallbackName: item.account.name,
+                            accentColor: item.account.accentColor,
+                            size: 32,
+                          ),
+                          title: Text(
+                            item.account.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: '上移 ${item.account.name}',
+                                onPressed: index > 0
+                                    ? () => _onReorder(index, index - 1)
+                                    : null,
+                                icon: const Icon(
+                                  Icons.arrow_upward_rounded,
+                                  size: 18,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '下移 ${item.account.name}',
+                                onPressed: index < items.length - 1
+                                    ? () => _onReorder(index, index + 1)
+                                    : null,
+                                icon: const Icon(
+                                  Icons.arrow_downward_rounded,
+                                  size: 18,
+                                ),
+                              ),
+                              ReorderableDragStartListener(
+                                index: index,
+                                child: Semantics(
+                                  label: '拖动以排序 ${item.account.name}',
+                                  child: SizedBox(
+                                    width: 48,
+                                    height: 48,
+                                    child: Icon(
+                                      Icons.drag_handle_rounded,
+                                      key: Key(
+                                        'reorder_handle_${item.account.id}',
+                                      ),
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

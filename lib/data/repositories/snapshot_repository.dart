@@ -11,6 +11,7 @@ final class DeletedEditLogResult {
     required this.previousSnapshot,
     required this.restoredBalanceCents,
     required this.deletedWholeDaySnapshot,
+    required this.expectedPrecedingLogId,
   });
 
   final BalanceEditLogRow deletedLog;
@@ -20,6 +21,10 @@ final class DeletedEditLogResult {
   /// or `null` when the entire date snapshot row was removed.
   final int? restoredBalanceCents;
   final bool deletedWholeDaySnapshot;
+
+  /// ID of the previous remaining edit log on the same `(accountId, recordDate)`,
+  /// or `null` when [deletedLog] was the only log on that date.
+  final String? expectedPrecedingLogId;
 }
 
 /// Full-DB preview computed before showing the delete/undo confirmation dialog
@@ -265,6 +270,7 @@ class SnapshotRepository {
           previousSnapshot: previousSnapshot,
           restoredBalanceCents: null,
           deletedWholeDaySnapshot: true,
+          expectedPrecedingLogId: null,
         );
       }
 
@@ -282,6 +288,7 @@ class SnapshotRepository {
         previousSnapshot: previousSnapshot,
         restoredBalanceCents: fallbackLog.newCents,
         deletedWholeDaySnapshot: false,
+        expectedPrecedingLogId: fallbackLog.id,
       );
     });
   }
@@ -306,7 +313,8 @@ class SnapshotRepository {
             ..limit(1))
           .getSingleOrNull();
       if (latestExisting != null &&
-          latestExisting.editedAt.compareTo(log.editedAt) > 0) {
+          (latestExisting.editedAt.compareTo(log.editedAt) > 0 ||
+              latestExisting.id != result.expectedPrecedingLogId)) {
         throw StateError('该日期已有较新的修改，无法直接撤销旧记录');
       }
 

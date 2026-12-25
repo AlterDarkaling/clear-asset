@@ -1,6 +1,9 @@
+import 'dart:isolate';
+
 import 'package:clear_asset/core/theme/semantic_colors.dart';
 import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/account_icon.dart';
+import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/data/repositories/backup_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/services/tabular_import_service.dart';
@@ -60,11 +63,21 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
       if (picked == null || !mounted) return;
 
       final todayKey = ref.read(todayKeyProvider);
-      final parsed = _service.parseFile(
-        fileName: picked.fileName,
-        bytes: picked.bytes,
-        todayKey: todayKey,
-      );
+      final fileName = picked.fileName;
+      final bytes = picked.bytes;
+      final parsed = bytes.length > 256 * 1024
+          ? await Isolate.run(
+              () => const TabularImportService().parseFile(
+                fileName: fileName,
+                bytes: bytes,
+                todayKey: todayKey,
+              ),
+            )
+          : _service.parseFile(
+              fileName: fileName,
+              bytes: bytes,
+              todayKey: todayKey,
+            );
 
       final existingAccounts =
           ref.read(activeAccountsWithBalancesProvider).value ??
@@ -186,7 +199,16 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
             '${result.writtenSnapshots} 条每日快照'
             '${result.skippedConflictSnapshots > 0 ? '，跳过 ${result.skippedConflictSnapshots} 条已存在日期' : ''}';
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+          SnackBar(
+            content: Text(msg),
+            behavior: SnackBarBehavior.floating,
+            margin: EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              96 + MediaQuery.paddingOf(context).bottom,
+            ),
+          ),
         );
         Navigator.of(context).pop(result);
       }
@@ -214,6 +236,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
         ref.watch(activeAccountsWithBalancesProvider).value ??
             const <AccountWithBalance>[];
     final todayKey = ref.watch(todayKeyProvider);
+    final masked = ref.watch(amountMaskedProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -324,6 +347,7 @@ class _ImportWizardScreenState extends ConsumerState<ImportWizardScreen> {
               _AccountMappingCard(
                 draft: _drafts[i],
                 todayKey: todayKey,
+                masked: masked,
                 service: _service,
                 existingAccounts: existingAccounts,
                 semantic: semantic,
@@ -571,6 +595,7 @@ class _AccountMappingCard extends StatelessWidget {
   const _AccountMappingCard({
     required this.draft,
     required this.todayKey,
+    required this.masked,
     required this.service,
     required this.existingAccounts,
     required this.semantic,
@@ -580,6 +605,7 @@ class _AccountMappingCard extends StatelessWidget {
 
   final _AccountMappingDraft draft;
   final String todayKey;
+  final bool masked;
   final TabularImportService service;
   final List<AccountWithBalance> existingAccounts;
   final SemanticColors semantic;
@@ -665,19 +691,26 @@ class _AccountMappingCard extends StatelessWidget {
             if (!isModeB && draft.source.homogeneousSnapshots.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
-                draft.source.homogeneousSnapshots.length == 1
-                    ? '快照预览：${draft.source.homogeneousSnapshots.first.dateKey} '
-                        '余额 ${MoneyParser.formatCents(draft.source.homogeneousSnapshots.first.balanceCents)}'
-                    : '快照预览：首日 '
-                        '${MoneyParser.formatCents(draft.source.homogeneousSnapshots.first.balanceCents)}'
-                        ' → 最新 '
-                        '${MoneyParser.formatCents(draft.source.homogeneousSnapshots.last.balanceCents)}',
+                masked
+                    ? '快照预览：${AmountText.maskedPlaceholder}'
+                    : (draft.source.homogeneousSnapshots.length == 1
+                        ? '快照预览：${draft.source.homogeneousSnapshots.first.dateKey} '
+                            '余额 ${MoneyParser.formatCents(draft.source.homogeneousSnapshots.first.balanceCents)}'
+                        : '快照预览：首日 '
+                            '${MoneyParser.formatCents(draft.source.homogeneousSnapshots.first.balanceCents)}'
+                            ' → 最新 '
+                            '${MoneyParser.formatCents(draft.source.homogeneousSnapshots.last.balanceCents)}'),
                 style: theme.textTheme.bodySmall,
               ),
             ],
             const SizedBox(height: 10),
             DropdownButtonFormField<String?>(
-              initialValue: draft.targetAccountId,
+              isExpanded: true,
+              initialValue: existingAccounts.any(
+                (a) => a.account.id == draft.targetAccountId,
+              )
+                  ? draft.targetAccountId
+                  : null,
               decoration: InputDecoration(
                 labelText: '导入到目标账户',
                 isDense: true,
@@ -688,13 +721,19 @@ class _AccountMappingCard extends StatelessWidget {
               items: [
                 DropdownMenuItem<String?>(
                   value: null,
-                  child: Text('新建账户：${draft.source.sourceName}'),
+                  child: Text(
+                    '新建账户：${draft.source.sourceName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 for (final existing in existingAccounts)
                   DropdownMenuItem<String?>(
                     value: existing.account.id,
                     child: Text(
                       '合并到：${existing.account.name} (${existing.category.displayName})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
               ],
@@ -739,6 +778,7 @@ class _AccountMappingCard extends StatelessWidget {
               const SizedBox(height: 10),
               TextField(
                 controller: draft.anchorController,
+                obscureText: masked,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
@@ -754,9 +794,11 @@ class _AccountMappingCard extends StatelessWidget {
               if (modeBPreview != null) ...[
                 const SizedBox(height: 6),
                 Text(
-                  '倒推预览：首日 ${MoneyParser.formatCents(modeBPreview.earliestBalanceCents ?? 0)} '
-                  '→ 基准日 ${MoneyParser.formatCents(modeBPreview.latestBalanceCents ?? 0)}'
-                  '，生成 ${modeBPreview.snapshots.length} 个日终节点',
+                  masked
+                      ? '倒推预览：${AmountText.maskedPlaceholder}，生成 ${modeBPreview.snapshots.length} 个日终节点'
+                      : '倒推预览：首日 ${MoneyParser.formatCents(modeBPreview.earliestBalanceCents ?? 0)} '
+                          '→ 基准日 ${MoneyParser.formatCents(modeBPreview.latestBalanceCents ?? 0)}'
+                          '，生成 ${modeBPreview.snapshots.length} 个日终节点',
                   style: theme.textTheme.bodySmall,
                 ),
                 if (modeBPreview.clampedNegativeDaysCount > 0) ...[

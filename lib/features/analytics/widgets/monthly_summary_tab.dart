@@ -236,7 +236,7 @@ class MonthlySummaryTab extends ConsumerWidget {
         initialMonth: initialMonth,
       ),
     );
-    if (picked == null) return;
+    if (picked == null || !context.mounted) return;
     if (isYearly) {
       ref.read(selectedYearProvider.notifier).select(picked.year);
     } else {
@@ -483,7 +483,7 @@ class _YearMonthPickerSheetState extends State<_YearMonthPickerSheet> {
                     crossAxisCount: 4,
                     mainAxisSpacing: 8,
                     crossAxisSpacing: 8,
-                    childAspectRatio: 2.2,
+                    mainAxisExtent: 48,
                   ),
                   itemBuilder: (context, index) {
                     final m = index + 1;
@@ -607,10 +607,13 @@ class _SummaryHeroCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(endTitle, style: theme.textTheme.labelMedium),
-              const Spacer(),
               Text(
                 '基期 $startRefDate → $endRefDate',
                 style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
@@ -628,7 +631,10 @@ class _SummaryHeroCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(changeTitle, style: theme.textTheme.bodySmall),
               AmountText(
@@ -640,7 +646,6 @@ class _SummaryHeroCard extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(

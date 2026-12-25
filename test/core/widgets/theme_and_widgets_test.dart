@@ -21,18 +21,18 @@ void main() {
       expect(theme.brightness, Brightness.light);
       expect(theme.scaffoldBackgroundColor, const Color(0xFFF3F5F8));
       expect(theme.cardTheme.color, const Color(0xFFFFFFFF));
-      expect(theme.colorScheme.primary, const Color(0xFF007AFF));
+      expect(theme.colorScheme.primary, const Color(0xFF0057CC));
       expect(theme.colorScheme.onSurface, const Color(0xFF0F172A));
-      expect(theme.colorScheme.onSurfaceVariant, const Color(0xFF64748B));
+      expect(theme.colorScheme.onSurfaceVariant, const Color(0xFF475569));
 
       final semantic = theme.extension<SemanticColors>()!;
       expect(semantic.cardBackground, const Color(0xFFFFFFFF));
       expect(semantic.cardBorder, const Color(0x0F0F172A));
       expect(semantic.frostedFill, const Color(0xBDFFFFFF));
       expect(semantic.frostedBorder, const Color(0x140F172A));
-      expect(semantic.liquid, const Color(0xFF2563EB));
-      expect(semantic.investment, const Color(0xFF7C3AED));
-      expect(semantic.liability, const Color(0xFFE11D48));
+      expect(semantic.liquid, const Color(0xFF1D4ED8));
+      expect(semantic.investment, const Color(0xFF6D28D9));
+      expect(semantic.liability, const Color(0xFFBE123C));
       expect(semantic.forCategory(AssetCategory.liquid), semantic.liquid);
       expect(
         semantic.forCategory(AssetCategory.investment),
@@ -47,7 +47,7 @@ void main() {
       expect(theme.brightness, Brightness.dark);
       expect(theme.scaffoldBackgroundColor, const Color(0xFF0B0E14));
       expect(theme.cardTheme.color, const Color(0xFF151A23));
-      expect(theme.colorScheme.primary, const Color(0xFF3B82F6));
+      expect(theme.colorScheme.primary, const Color(0xFF60A5FA));
       expect(theme.colorScheme.onSurface, const Color(0xFFF8FAFC));
       expect(theme.colorScheme.onSurfaceVariant, const Color(0xFF94A3B8));
 
@@ -69,10 +69,10 @@ void main() {
           AppTheme.light(GainLossColorScheme.redUpGreenDown)
               .extension<SemanticColors>()!;
 
-      expect(lightGreenUp.positive, const Color(0xFF10B981));
-      expect(lightGreenUp.negative, const Color(0xFFEF4444));
-      expect(lightRedUp.positive, const Color(0xFFEF4444));
-      expect(lightRedUp.negative, const Color(0xFF10B981));
+      expect(lightGreenUp.positive, const Color(0xFF047857));
+      expect(lightGreenUp.negative, const Color(0xFFC81E1E));
+      expect(lightRedUp.positive, const Color(0xFFC81E1E));
+      expect(lightRedUp.negative, const Color(0xFF047857));
 
       final darkGreenUp =
           AppTheme.dark(GainLossColorScheme.greenUpRedDown)

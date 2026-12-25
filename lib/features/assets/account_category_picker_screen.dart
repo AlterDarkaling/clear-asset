@@ -148,11 +148,13 @@ class _CategoryGroupCard extends StatelessWidget {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: presets.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 4,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount:
+                  MediaQuery.textScalerOf(context).scale(14) >= 21 ? 3 : 4,
               mainAxisSpacing: 10,
               crossAxisSpacing: 8,
-              childAspectRatio: 0.92,
+              mainAxisExtent:
+                  58 + MediaQuery.textScalerOf(context).scale(14) * 1.6,
             ),
             itemBuilder: (context, index) {
               final preset = presets[index];
@@ -265,7 +267,9 @@ class _BankSubPickerSheetState extends State<_BankSubPickerSheet> {
             16,
             10,
             16,
-            16 + MediaQuery.paddingOf(context).bottom,
+            16 +
+                MediaQuery.paddingOf(context).bottom +
+                MediaQuery.viewInsetsOf(context).bottom,
           ),
           child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -281,13 +285,15 @@ class _BankSubPickerSheetState extends State<_BankSubPickerSheet> {
           const SizedBox(height: 12),
           Row(
             children: [
-              Text(
-                widget.forCreditCard ? '选择发卡银行（信用卡）' : '选择开户银行（储蓄卡）',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: Text(
+                  widget.forCreditCard ? '选择发卡银行（信用卡）' : '选择开户银行（储蓄卡）',
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              const Spacer(),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: const Text('取消'),

@@ -2394,6 +2394,18 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     this,
   );
   late final $AppSettingsTable appSettings = $AppSettingsTable(this);
+  late final Index idxBalanceEditLogsAccountEdited = Index(
+    'idx_balance_edit_logs_account_edited',
+    'CREATE INDEX idx_balance_edit_logs_account_edited ON balance_edit_logs (account_id, edited_at)',
+  );
+  late final Index idxBalanceEditLogsAccountDateEdited = Index(
+    'idx_balance_edit_logs_account_date_edited',
+    'CREATE INDEX idx_balance_edit_logs_account_date_edited ON balance_edit_logs (account_id, record_date, edited_at)',
+  );
+  late final Index idxCycleAdjustmentsCycleCreated = Index(
+    'idx_cycle_adjustments_cycle_created',
+    'CREATE INDEX idx_cycle_adjustments_cycle_created ON cycle_adjustments (cycle_key, created_at)',
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -2405,6 +2417,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     payCycles,
     cycleAdjustments,
     appSettings,
+    idxBalanceEditLogsAccountEdited,
+    idxBalanceEditLogsAccountDateEdited,
+    idxCycleAdjustmentsCycleCreated,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
