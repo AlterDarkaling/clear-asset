@@ -4,6 +4,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   static let privacyEnabledKey = "clearasset_secure_screen_enabled"
+  private var privacyChannel: FlutterMethodChannel?
 
   override func application(
     _ application: UIApplication,
@@ -15,7 +16,9 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ClearAssetPrivacyChannel")
+    guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ClearAssetPrivacyChannel") else {
+      return
+    }
     let channel = FlutterMethodChannel(
       name: "com.clearasset.app/privacy",
       binaryMessenger: registrar.messenger()
@@ -30,6 +33,7 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
+    privacyChannel = channel
   }
 
   /// Ensures local SQLite asset databases in `Documents/` are never uploaded

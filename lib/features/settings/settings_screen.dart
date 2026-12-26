@@ -26,7 +26,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const String _appVersion = '1.5.0';
+  static const String _appVersion = '1.5.1';
   bool _busyBackup = false;
 
   void _showSnackBar(String message) {

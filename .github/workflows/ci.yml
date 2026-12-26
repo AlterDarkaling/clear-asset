@@ -107,7 +107,7 @@ jobs:
           for apk in build/artifacts/ClearAsset-android-arm64.apk build/artifacts/ClearAsset-android-universal.apk; do
             CERT_OUT=$("$APKSIGNER" verify --print-certs "$apk")
             printf '%s\n' "$CERT_OUT"
-            ACTUAL=$(printf '%s\n' "$CERT_OUT" | grep -i 'Signer #1 certificate SHA-256 digest:' | head -n1 | sed -nE 's/.*digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | tr -d ':' | tr '[:upper:]' '[:lower:]' || true)
+            ACTUAL=$(printf '%s\n' "$CERT_OUT" | grep -i 'certificate SHA-256 digest:' | head -n1 | sed -nE 's/.*digest:[[:space:]]*([0-9a-fA-F:]+).*/\1/p' | tr -d ':' | tr '[:upper:]' '[:lower:]' || true)
             if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
               echo "::error::Certificate mismatch for $apk: got $ACTUAL, expected $EXPECTED_CERT_SHA256"
               exit 1
