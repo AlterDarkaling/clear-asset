@@ -266,6 +266,7 @@ class BackupRepository {
               (adj) => <String, dynamic>{
                 'id': adj.id,
                 'cycleKey': adj.cycleKey,
+                'recordDate': adj.recordDate,
                 'type': adj.type,
                 'amountCents': adj.amountCents,
                 'label': adj.label,
@@ -759,6 +760,8 @@ class BackupRepository {
     final cycleAdjustments = _parseAdjustments(
       _requireObjectList(decoded, 'cycleAdjustments'),
       parsedPayCycles.keys,
+      parsedPayCycles.startDatesByKey,
+      todayKey: effectiveTodayKey,
     );
     final appSettings = _parseSettings(
       _requireObjectList(decoded, 'appSettings'),
@@ -938,10 +941,15 @@ class BackupRepository {
     return balanceEditLogs;
   }
 
-  static ({List<PayCycleRow> rows, Set<String> keys}) _parsePayCycles(
+  static ({
+    List<PayCycleRow> rows,
+    Set<String> keys,
+    Map<String, String> startDatesByKey,
+  }) _parsePayCycles(
     List<Map<String, dynamic>> rawPayCycles,
   ) {
     final cycleKeys = <String>{};
+    final startDatesByKey = <String, String>{};
     final payCycles = <PayCycleRow>[];
     for (var i = 0; i < rawPayCycles.length; i++) {
       final item = rawPayCycles[i];
@@ -977,6 +985,7 @@ class BackupRepository {
       }
       final isManualOverride = _requireBool(item, 'isManualOverride', ctx);
 
+      startDatesByKey[cycleKey] = startDate;
       payCycles.add(
         PayCycleRow(
           cycleKey: cycleKey,
@@ -998,13 +1007,19 @@ class BackupRepository {
         );
       }
     }
-    return (rows: payCycles, keys: cycleKeys);
+    return (
+      rows: payCycles,
+      keys: cycleKeys,
+      startDatesByKey: startDatesByKey,
+    );
   }
 
   static List<CycleAdjustmentRow> _parseAdjustments(
     List<Map<String, dynamic>> rawAdjustments,
     Set<String> cycleKeys,
-  ) {
+    Map<String, String> startDatesByKey, {
+    required String todayKey,
+  }) {
     final adjustmentIds = <String>{};
     final cycleAdjustments = <CycleAdjustmentRow>[];
     for (var i = 0; i < rawAdjustments.length; i++) {
@@ -1016,10 +1031,35 @@ class BackupRepository {
           'Duplicate adjustment id "$id" at $ctx',
         );
       }
-      final cycleKey = _requireNonEmptyString(item, 'cycleKey', ctx);
-      if (!cycleKeys.contains(cycleKey)) {
+      final rawCycleKey = _optionalString(item, 'cycleKey', ctx);
+      final cycleKey =
+          (rawCycleKey == null || rawCycleKey.isEmpty) ? null : rawCycleKey;
+      if (cycleKey != null && !cycleKeys.contains(cycleKey)) {
         throw BackupValidationException(
           'Orphan cycle adjustment cycleKey "$cycleKey" at $ctx',
+        );
+      }
+
+      final String recordDate;
+      if (item['recordDate'] != null) {
+        recordDate = _requireDateKey(
+          item,
+          'recordDate',
+          ctx,
+          minDate: minAllowedDateKey,
+          maxDate: todayKey,
+        );
+      } else if (cycleKey != null && startDatesByKey.containsKey(cycleKey)) {
+        final backfilled = startDatesByKey[cycleKey]!;
+        if (DateKey.isAfter(backfilled, todayKey)) {
+          throw BackupValidationException(
+            'Backfilled adjustment recordDate "$backfilled" is after $todayKey at $ctx',
+          );
+        }
+        recordDate = backfilled;
+      } else {
+        throw BackupValidationException(
+          'Missing recordDate (and valid cycleKey) at $ctx',
         );
       }
 
@@ -1045,6 +1085,7 @@ class BackupRepository {
         CycleAdjustmentRow(
           id: id,
           cycleKey: cycleKey,
+          recordDate: recordDate,
           type: rawType,
           amountCents: amountCents,
           label: label,

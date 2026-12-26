@@ -57,7 +57,7 @@ final class AiAnalysisReport {
       ..writeln('2. **负债符号**：负债余额以**正数**表示欠款金额；`净资产 = 总资产 - 总负债`。')
       ..writeln('3. **不计入规则**：标记为「不计入」的账户默认不纳入净资产/总资产/负债与月度汇总；下方仅在存在不计入账户时额外附「含不计入全盘」对照。')
       ..writeln('4. **结转规则**：净界按自然日保存余额快照，未更新的日期自动沿用该账户最近一次已知余额（不把左手倒右手算作收支）。')
-      ..writeln('5. **消费推算公式**：`推算支出 = (工资 + 其他外部收入 - 转入投资 + 投资赎回) - 流动净资产净增`（用于剔除股票/基金浮亏干扰）。')
+      ..writeln('5. **消费推算公式（按实际日期排除收入）**：口径为 `流动资金 − 负债`，对任意区间 `(T1, T2]` 只纳入实际发生在 `T1 < recordDate <= T2` 的非消费排除项，`真实支出 = (期初流动净资产 - 期末流动净资产) + (工资 + 其他收入 + 投资赎回 - 转入投资)`；绝不提前预判未发工资，登记工资后自动附算储蓄率。')
       ..writeln()
       ..writeln('## 一、当前资产总览')
       ..writeln()
@@ -70,26 +70,23 @@ final class AiAnalysisReport {
     }
 
     if (!recentComparison.isEmpty) {
+      final scopeLabel = recentComparison.isLiquidOnly
+          ? '仅计入流动资金 − 负债'
+          : '仅计入账户净资产';
       buf
         ..writeln()
-        ..writeln('### 近期账面变化（仅计入账户净资产）')
+        ..writeln('### 近期账面变化（$scopeLabel）')
         ..writeln();
       final last = recentComparison.sinceLastRecord;
       if (last != null) {
-        buf.writeln(
-          '- **距上次记账**（`${last.startRefDate}` → `${last.endRefDate}`，${last.elapsedDays} 天）：'
-          '总变化 `${_formatYuan(last.deltaCents, showPlusSign: true)}` 元，'
-          '日均 `${_formatYuan(last.dailyAverageDeltaCents, showPlusSign: true)}` 元/天',
-        );
+        buf.writeln(_formatComparisonMarkdownLine('距上次记账', last));
       }
-      final month = recentComparison.sinceMonthStart;
-      if (month != null) {
-        final label = month.isFirstMonthFallback ? '首月起至今' : '月初至今';
-        buf.writeln(
-          '- **$label**（`${month.startRefDate}` → `${month.endRefDate}`，${month.elapsedDays} 天）：'
-          '总变化 `${_formatYuan(month.deltaCents, showPlusSign: true)}` 元，'
-          '日均 `${_formatYuan(month.dailyAverageDeltaCents, showPlusSign: true)}` 元/天',
-        );
+      final period = recentComparison.sinceMonthStart;
+      if (period != null) {
+        final label = recentComparison.isCycleScoped
+            ? '本周期至今'
+            : (period.isFirstMonthFallback ? '首月起至今' : '月初至今');
+        buf.writeln(_formatComparisonMarkdownLine(label, period));
       }
     }
 
@@ -154,32 +151,47 @@ final class AiAnalysisReport {
       );
     } else {
       buf
-        ..writeln('| 周期 | 起止日期 | 工资 | 其他收入 | 转入投资 | 投资赎回 | 净入账 | 流动净增 | 推算支出 | 日均支出 | 储蓄率 | 调整备注 |')
-        ..writeln('| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |');
+        ..writeln('| 周期 | 起止日期 | 状态 | 实际区间 | 工资 | 其他收入 | 转入投资 | 投资赎回 | 净排除入账 | 流动净增 | 真实支出 | 日均支出 | 储蓄率 | 排除明细 |')
+        ..writeln('| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |');
       for (final c in paydayCycles) {
-        final rangeLabel = c.isInProgress
-            ? '${c.startDate}~${c.endDate}(截至${c.endRefDate})'
-            : '${c.startDate}~${c.endDate}';
+        final statusLabel = switch (c.dataStatus) {
+          PayCycleDataStatus.noSnapshot => '暂无快照',
+          PayCycleDataStatus.baselineOnly => '仅建基准',
+          PayCycleDataStatus.ready => c.isInProgress ? '进行中' : '已结束',
+        };
+        final actualRange = switch (c.dataStatus) {
+          PayCycleDataStatus.noSnapshot => '-',
+          PayCycleDataStatus.baselineOnly => '${c.startRefDate}',
+          PayCycleDataStatus.ready =>
+            '${c.startRefDate}~${c.endRefDate}(${c.elapsedDays}天)',
+        };
+        final isReady = c.dataStatus == PayCycleDataStatus.ready;
         final noteParts = <String>[
-          if (c.hasNegativeSpendingWarning) '推算支出为负，请核对漏记入账或赎回',
+          if (c.hasNegativeSpendingWarning) '推算支出为负，可能尚有工资、入账或赎回未排除',
           ...c.adjustments.map((a) {
             final label =
                 (a.label == null || a.label!.isEmpty) ? '' : '(${a.label})';
-            return '${a.type.displayName}${_formatYuan(a.amountCents)}$label';
+            final statusTag = switch (a.windowStatus) {
+              'pending_balance' => '[待更新余额生效]',
+              'in_opening_baseline' => '[含于期初基准]',
+              'uncounted' => '[未计入]',
+              _ => '',
+            };
+            return '${a.recordDate} ${a.type.displayName}${_formatYuan(a.amountCents)}$label$statusTag';
           }),
         ];
         final adjSummary = noteParts.isEmpty ? '-' : noteParts.join('；');
         buf.writeln(
-          '| ${c.cycleKey} | $rangeLabel | '
-          '${_formatYuan(c.totalSalaryCents)} | '
-          '${_formatYuan(c.totalOtherInflowCents)} | '
-          '${_formatYuan(c.totalToInvestmentCents)} | '
-          '${_formatYuan(c.totalFromInvestmentCents)} | '
-          '${_formatYuan(c.netExternalInflowCents)} | '
-          '${_formatYuan(c.liquidNetDeltaCents, showPlusSign: true)} | '
-          '${_formatYuan(c.estimatedSpendingCents)} | '
-          '${_formatYuan(c.dailyAverageCents)} | '
-          '${_formatPercent(c.savingsRate)} | '
+          '| ${c.cycleKey} | ${c.startDate}~${c.endDate} | $statusLabel | $actualRange | '
+          '${isReady ? _formatYuan(c.totalSalaryCents) : '-'} | '
+          '${isReady ? _formatYuan(c.totalOtherInflowCents) : '-'} | '
+          '${isReady ? _formatYuan(c.totalToInvestmentCents) : '-'} | '
+          '${isReady ? _formatYuan(c.totalFromInvestmentCents) : '-'} | '
+          '${isReady ? _formatYuan(c.netExcludedInflowCents, showPlusSign: true) : '-'} | '
+          '${isReady ? _formatYuan(c.liquidNetDeltaCents, showPlusSign: true) : '-'} | '
+          '${isReady ? _formatYuan(c.estimatedSpendingCents) : '-'} | '
+          '${isReady ? _formatYuan(c.dailyAverageCents) : '-'} | '
+          '${isReady ? _formatPercent(c.savingsRate) : '-'} | '
           '${_mdCell(adjSummary)} |',
         );
       }
@@ -240,7 +252,7 @@ final class AiAnalysisReport {
         'carryForwardRule':
             '未单独记录快照的日期自动沿用该账户最近一次已知余额，不将账户间转账计为收支。',
         'paydaySpendingFormula':
-            '(salary + otherInflow - toInvestment + fromInvestment) - liquidNetDelta',
+            '(startLiquidNet - endLiquidNet) + sum_{startRefDate < recordDate <= endRefDate}(salary + otherInflow + fromInvestment - toInvestment)',
         'snapshotEventsNote': '仅包含真实有记录的日期节点，已省略无变化空白日期以节省 Token。',
       },
       'overview': <String, dynamic>{
@@ -249,8 +261,12 @@ final class AiAnalysisReport {
           'allAccountsIncludingExcluded':
               _valuationToJson(allAccountsOverview),
         'recentComparison': <String, dynamic>{
+          'isCycleScoped': recentComparison.isCycleScoped,
+          'isLiquidOnly': recentComparison.isLiquidOnly,
           'sinceLastRecord':
               _comparisonToJson(recentComparison.sinceLastRecord),
+          'sincePeriodStart':
+              _comparisonToJson(recentComparison.sinceMonthStart),
           'sinceMonthStart':
               _comparisonToJson(recentComparison.sinceMonthStart),
         },
@@ -292,27 +308,52 @@ final class AiAnalysisReport {
               'endDate': c.endDate,
               'startRefDate': c.startRefDate,
               'endRefDate': c.endRefDate,
+              'carriedFromDate': c.carriedFromDate,
+              'dataStatus': c.dataStatus.name,
+              'elapsedDays': c.elapsedDays,
               'isInProgress': c.isInProgress,
               'isManualOverride': c.isManualOverride,
               'isFirstCycleFallback': c.isFirstCycleFallback,
               'hasConfirmedSalary': c.hasConfirmedSalary,
               'hasNegativeSpendingWarning': c.hasNegativeSpendingWarning,
-              'salaryYuan': _formatYuan(c.totalSalaryCents),
-              'otherInflowYuan': _formatYuan(c.totalOtherInflowCents),
-              'toInvestmentYuan': _formatYuan(c.totalToInvestmentCents),
-              'fromInvestmentYuan': _formatYuan(c.totalFromInvestmentCents),
-              'netExternalInflowYuan': _formatYuan(c.netExternalInflowCents),
-              'liquidNetDeltaYuan': _formatYuan(c.liquidNetDeltaCents),
-              'estimatedSpendingYuan': _formatYuan(c.estimatedSpendingCents),
-              'dailyAverageSpendingYuan': _formatYuan(c.dailyAverageCents),
-              'savingsRatePercent': _formatPercentValue(c.savingsRate),
+              'salaryYuan': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatYuan(c.totalSalaryCents)
+                  : null,
+              'otherInflowYuan': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatYuan(c.totalOtherInflowCents)
+                  : null,
+              'toInvestmentYuan': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatYuan(c.totalToInvestmentCents)
+                  : null,
+              'fromInvestmentYuan': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatYuan(c.totalFromInvestmentCents)
+                  : null,
+              'netExcludedInflowYuan': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatYuan(c.netExcludedInflowCents)
+                  : null,
+              'liquidNetDeltaYuan': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatYuan(c.liquidNetDeltaCents)
+                  : null,
+              'estimatedSpendingYuan':
+                  c.dataStatus == PayCycleDataStatus.ready
+                      ? _formatYuan(c.estimatedSpendingCents)
+                      : null,
+              'dailyAverageSpendingYuan':
+                  c.dataStatus == PayCycleDataStatus.ready
+                      ? _formatYuan(c.dailyAverageCents)
+                      : null,
+              'savingsRatePercent': c.dataStatus == PayCycleDataStatus.ready
+                  ? _formatPercentValue(c.savingsRate)
+                  : null,
               'adjustments': c.adjustments
                   .map(
                     (adj) => <String, dynamic>{
+                      'recordDate': adj.recordDate,
                       'type': adj.type.storageValue,
                       'typeLabel': adj.type.displayName,
                       'amountYuan': _formatYuan(adj.amountCents),
                       'label': adj.label,
+                      'windowStatus': adj.windowStatus,
                     },
                   )
                   .toList(growable: false),
@@ -360,16 +401,41 @@ final class AiAnalysisReport {
     };
   }
 
+  static String _formatComparisonMarkdownLine(
+    String label,
+    BalanceComparisonPeriod period,
+  ) {
+    final rawDeltaCents = period.endNetWorthCents - period.startNetWorthCents;
+    final prefix =
+        '- **$label**（`${period.startRefDate}` → `${period.endRefDate}`，${period.elapsedDays} 天）：';
+    if (period.hasAdjustments) {
+      return '$prefix'
+          '账面变化 `${_formatYuan(rawDeltaCents, showPlusSign: true)}` 元，'
+          '净排除入账 `${_formatYuan(period.excludedInflowCents, showPlusSign: true)}` 元，'
+          '排除后净变化 `${_formatYuan(period.deltaCents, showPlusSign: true)}` 元（净支出推算 `${_formatYuan(period.spendingCents)}` 元），'
+          '日均 `${_formatYuan(period.dailyAverageDeltaCents, showPlusSign: true)}` 元/天';
+    }
+    return '$prefix'
+        '总变化 `${_formatYuan(period.deltaCents, showPlusSign: true)}` 元，'
+        '日均 `${_formatYuan(period.dailyAverageDeltaCents, showPlusSign: true)}` 元/天';
+  }
+
   static Map<String, dynamic>? _comparisonToJson(
     BalanceComparisonPeriod? period,
   ) {
     if (period == null) return null;
+    final rawDeltaCents = period.endNetWorthCents - period.startNetWorthCents;
     return <String, dynamic>{
       'startRefDate': period.startRefDate,
       'endRefDate': period.endRefDate,
       'elapsedDays': period.elapsedDays,
+      'rawDeltaYuan': _formatYuan(rawDeltaCents),
+      'adjustmentCount': period.adjustmentCount,
+      'excludedInflowYuan': _formatYuan(period.excludedInflowCents),
       'deltaYuan': _formatYuan(period.deltaCents),
       'dailyAverageDeltaYuan': _formatYuan(period.dailyAverageDeltaCents),
+      'spendingYuan': _formatYuan(period.spendingCents),
+      'dailyAverageSpendingYuan': _formatYuan(period.dailyAverageSpendingCents),
       'isFirstMonthFallback': period.isFirstMonthFallback,
     };
   }
@@ -451,14 +517,21 @@ final class AiMonthlyRollup {
 
 final class AiAdjustmentEntry {
   const AiAdjustmentEntry({
+    required this.recordDate,
     required this.type,
     required this.amountCents,
     required this.label,
+    required this.windowStatus,
   });
 
+  final String recordDate;
   final AdjustmentType type;
   final int amountCents;
   final String? label;
+
+  /// Position relative to the cycle's evaluated `(startRefDate, endRefDate]`
+  /// window: `included`, `pending_balance`, `in_opening_baseline`, or `uncounted`.
+  final String windowStatus;
 }
 
 final class AiPaydayCycleEntry {
@@ -468,6 +541,9 @@ final class AiPaydayCycleEntry {
     required this.endDate,
     required this.startRefDate,
     required this.endRefDate,
+    this.carriedFromDate,
+    required this.dataStatus,
+    required this.elapsedDays,
     required this.isInProgress,
     required this.isManualOverride,
     required this.isFirstCycleFallback,
@@ -477,7 +553,7 @@ final class AiPaydayCycleEntry {
     required this.totalOtherInflowCents,
     required this.totalToInvestmentCents,
     required this.totalFromInvestmentCents,
-    required this.netExternalInflowCents,
+    required this.netExcludedInflowCents,
     required this.liquidNetDeltaCents,
     required this.estimatedSpendingCents,
     required this.dailyAverageCents,
@@ -488,8 +564,11 @@ final class AiPaydayCycleEntry {
   final String cycleKey;
   final String startDate;
   final String endDate;
-  final String startRefDate;
-  final String endRefDate;
+  final String? startRefDate;
+  final String? endRefDate;
+  final String? carriedFromDate;
+  final PayCycleDataStatus dataStatus;
+  final int elapsedDays;
   final bool isInProgress;
   final bool isManualOverride;
   final bool isFirstCycleFallback;
@@ -499,7 +578,7 @@ final class AiPaydayCycleEntry {
   final int totalOtherInflowCents;
   final int totalToInvestmentCents;
   final int totalFromInvestmentCents;
-  final int netExternalInflowCents;
+  final int netExcludedInflowCents;
   final int liquidNetDeltaCents;
   final int estimatedSpendingCents;
   final int dailyAverageCents;
@@ -585,10 +664,33 @@ final class AiExportService {
       orderedAccounts,
       includeExcluded: true,
     );
+    String? periodStartDate;
+    if (paydayConfig.paydayEnabled) {
+      for (final c in payCycles) {
+        if (!DateKey.isAfter(c.startDate, todayKey) &&
+            !DateKey.isAfter(todayKey, c.endDate)) {
+          periodStartDate = c.startDate;
+          break;
+        }
+      }
+      if (periodStartDate == null &&
+          (paydayConfig.isLastDay ||
+              (paydayConfig.paydayDay != null &&
+                  paydayConfig.paydayDay! >= 1 &&
+                  paydayConfig.paydayDay! <= 28))) {
+        periodStartDate = paydayExpenseService.resolveScheduledCycleStartDate(
+          todayKey: todayKey,
+          config: paydayConfig,
+        );
+      }
+    }
     final recentComparison = valuationEngine.computeRecentComparison(
       accounts: orderedAccounts,
       snapshots: eligibleSnapshots,
       todayKey: todayKey,
+      liquidOnly: true,
+      periodStartDate: periodStartDate,
+      adjustments: adjustments,
     );
 
     final lastDateByAccount = <String, String>{};
@@ -743,20 +845,20 @@ final class AiExportService {
       adjustments: adjustments,
       maxCycles: payCycles.length,
     );
-    final adjByCycle = <String, List<CycleAdjustmentRow>>{};
-    for (final adj in adjustments) {
-      adjByCycle
-          .putIfAbsent(adj.cycleKey, () => <CycleAdjustmentRow>[])
-          .add(adj);
-    }
-
     return reports.map((r) {
-      final cycleAdjs = (adjByCycle[r.cycleKey] ?? const [])
+      final cycleAdjs = adjustments
+          .where(
+            (a) =>
+                a.recordDate.compareTo(r.startDate) >= 0 &&
+                a.recordDate.compareTo(r.endDate) <= 0,
+          )
           .map(
             (a) => AiAdjustmentEntry(
+              recordDate: a.recordDate,
               type: AdjustmentType.fromStorage(a.type),
               amountCents: a.amountCents,
               label: a.label,
+              windowStatus: _windowStatusFor(a.recordDate, r),
             ),
           )
           .toList(growable: false);
@@ -766,7 +868,10 @@ final class AiExportService {
         endDate: r.endDate,
         startRefDate: r.startRefDate,
         endRefDate: r.endRefDate,
-        isInProgress: r.endRefDate != r.endDate,
+        carriedFromDate: r.carriedFromDate,
+        dataStatus: r.dataStatus,
+        elapsedDays: r.elapsedDays,
+        isInProgress: r.isInProgress,
         isManualOverride: r.isManualOverride,
         isFirstCycleFallback: r.isFirstCycleFallback,
         hasConfirmedSalary: r.hasConfirmedSalary,
@@ -775,7 +880,7 @@ final class AiExportService {
         totalOtherInflowCents: r.totalOtherInflowCents,
         totalToInvestmentCents: r.totalToInvestmentCents,
         totalFromInvestmentCents: r.totalFromInvestmentCents,
-        netExternalInflowCents: r.netExternalInflowCents,
+        netExcludedInflowCents: r.netExcludedInflowCents,
         liquidNetDeltaCents: r.liquidNetDeltaCents,
         estimatedSpendingCents: r.estimatedSpendingCents,
         dailyAverageCents: r.dailyAverageCents,
@@ -783,6 +888,26 @@ final class AiExportService {
         adjustments: cycleAdjs,
       );
     }).toList(growable: false);
+  }
+
+  static String _windowStatusFor(String recordDate, PayCycleReport report) {
+    if (report.dataStatus != PayCycleDataStatus.ready) {
+      if (report.dataStatus == PayCycleDataStatus.baselineOnly &&
+          report.startRefDate != null &&
+          recordDate.compareTo(report.startRefDate!) <= 0) {
+        return 'in_opening_baseline';
+      }
+      return 'uncounted';
+    }
+    if (report.endRefDate != null &&
+        recordDate.compareTo(report.endRefDate!) > 0) {
+      return 'pending_balance';
+    }
+    if (report.startRefDate != null &&
+        recordDate.compareTo(report.startRefDate!) <= 0) {
+      return 'in_opening_baseline';
+    }
+    return 'included';
   }
 
   List<AiSnapshotEvent> _buildSnapshotEvents({

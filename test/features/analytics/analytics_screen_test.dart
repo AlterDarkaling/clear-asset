@@ -411,9 +411,10 @@ void main() {
 
   group('PaydayExpenseTab', () {
     testWidgets(
-      'PaydayExpenseTab shows onboarding when unconfigured; after saving payday config, displays cycle breakdown, 1-tap salary confirm button, and updates spending immediately when salary is confirmed',
+      'PaydayExpenseTab shows onboarding without salary; after enabling payday, shows dated income-exclusion spending, linked 距上次记账, negative-warning quick exclusion, auto savings rate, and 4-type exclusion sheet',
       (WidgetTester tester) async {
-        // Seed liquid account around payday 10 (Dec 9 = 10,000, Dec 12 = 14,000)
+        // Pre-cycle Dec 9 = 10,000; Dec 10 payday -> 16,000; Dec 12 -> 14,000
+        // (with 8,000 salary logged on Dec 10, real spending = 10,000 + 8,000 - 14,000 = 4,000).
         final now = DateTime(2026, 12, 12, 10, 0);
         final cmbId = await accountRepo.createAccount(
           name: '招商银行',
@@ -424,31 +425,41 @@ void main() {
           initialDateKey: '2026-12-09',
           now: now,
         );
+        await accountRepo.createAccount(
+          name: '指数基金',
+          category: AssetCategory.investment,
+          iconKey: 'fund',
+          accentColor: 0xFFF59E0B,
+          initialBalanceCents: 500000,
+          initialDateKey: '2026-12-09',
+          now: now,
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: cmbId,
+          recordDate: '2026-12-10',
+          balanceCents: 1600000, // 16,000.00 on Dec 10
+          now: now.add(const Duration(minutes: 1)),
+        );
         await snapshotRepo.upsertDailyBalance(
           accountId: cmbId,
           recordDate: '2026-12-12',
-          balanceCents: 1400000, // 14,000.00 on Dec 12 -> +4,000.00 liquid delta
-          now: now.add(const Duration(minutes: 1)),
+          balanceCents: 1400000, // 14,000.00 on Dec 12
+          now: now.add(const Duration(minutes: 2)),
         );
 
         await pumpAnalytics(tester);
         await tester.tap(find.text('消费推算'));
         await tester.pumpAndSettle();
 
-        // Unconfigured onboarding shown
+        // Unconfigured onboarding shown without default_salary_field
         expect(find.byKey(const Key('payday_onboarding_card')), findsOneWidget);
+        expect(find.byKey(const Key('default_salary_field')), findsNothing);
         expect(find.text('启用发薪周期推算'), findsOneWidget);
 
-        // Pick payday 10 & enter default monthly salary 8000
+        // Pick payday 10 & enable
         await tester.tap(find.byKey(const Key('payday_day_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('每月 10 日').last);
-        await tester.pumpAndSettle();
-
-        await tester.enterText(
-          find.byKey(const Key('default_salary_field')),
-          '8000',
-        );
         await tester.pumpAndSettle();
 
         final enableBtn = find.text('启用发薪周期推算');
@@ -460,54 +471,56 @@ void main() {
         await tester.tap(enableBtn);
         await tester.pumpAndSettle();
 
-        // Configured view visible: cycle 12.10 – 01.09
-        expect(find.byKey(const Key('payday_spending_hero_card')), findsOneWidget);
-        expect(find.textContaining('12.10'), findsOneWidget);
-        expect(find.text('已确认收入 - 流动净资产净增 = 推算支出'), findsOneWidget);
-
-        // Before confirming salary: inflow = 0, liquid delta = +4,000 -> spending = -4,000 (triggers gentle negative banner)
+        // No redundant standalone top 账面变化 card once payday is enabled; linked 距上次记账 lives inside hero card!
+        expect(find.byKey(const Key('recent_balance_changes_card')), findsNothing);
+        final heroCard = find.byKey(const Key('payday_spending_hero_card'));
+        expect(heroCard, findsOneWidget);
         expect(
-          find.byKey(const Key('negative_spending_banner')),
+          find.descendant(
+            of: heroCard,
+            matching: find.byKey(const Key('recent_change_since_last')),
+          ),
           findsOneWidget,
         );
+        expect(find.textContaining('12.10'), findsOneWidget);
+        expect(find.textContaining('进行中'), findsOneWidget);
+        expect(find.text('本期真实支出'), findsOneWidget);
+        expect(find.text('期初余额 + 排除入账 − 当前余额 = 真实支出'), findsOneWidget);
 
-        // 1-tap salary confirm button visible (may sit just below 600px test fold)
-        final confirmBtn = find.byKey(const Key('confirm_salary_button'));
-        await scrollUntilFound(
-          tester,
-          confirmBtn,
-          find.byKey(const Key('payday_expense_list')),
+        // Before excluding salary: 10,000 + 0 - 14,000 = -4,000 -> negative warning + quick exclusion CTA!
+        expect(find.byKey(const Key('negative_spending_banner')), findsOneWidget);
+        expect(
+          find.descendant(of: heroCard, matching: find.text('-¥4,000.00')),
+          findsAtLeastNWidgets(1),
         );
-        expect(confirmBtn, findsOneWidget);
-        expect(find.textContaining('一键确认本月工资'), findsOneWidget);
+        expect(find.byKey(const Key('savings_rate_badge')), findsNothing);
 
-        await tester.tap(confirmBtn);
+        // Tap '去补登排除' -> defaults to 工资; enter 8000 & save -> spending becomes ¥4,000.00 & savings rate 50.0%
+        await tester.tap(find.byKey(const Key('quick_add_exclusion_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('adjustment_date_chip')), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const Key('adjustment_amount_field')),
+          '8000',
+        );
+        await tester.tap(find.text('保存记录'));
         await tester.pumpAndSettle();
 
-        // After confirming 8,000 salary: 8,000 - 4,000 = 4,000.00 spending, 50.0% savings rate!
-        expect(find.byKey(const Key('confirm_salary_button')), findsNothing);
         expect(find.byKey(const Key('negative_spending_banner')), findsNothing);
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('payday_spending_hero_card')),
-          -250,
-          scrollable: find
-              .descendant(
-                of: find.byKey(const Key('payday_expense_list')),
-                matching: find.byType(Scrollable),
-              )
-              .first,
+        expect(find.byKey(const Key('savings_rate_badge')), findsOneWidget);
+        expect(find.text('储蓄率 50.0%'), findsOneWidget);
+        expect(
+          find.descendant(of: heroCard, matching: find.text('¥4,000.00')),
+          findsAtLeastNWidgets(1),
         );
-        await tester.pumpAndSettle();
-        expect(find.text('¥4,000.00'), findsAtLeastNWidgets(1));
-        expect(find.textContaining('50.0%'), findsOneWidget);
 
-        // Verify config persisted in DB
+        // Verify config persisted without defaultSalaryCents
         final savedConfig = await payCycleRepo.getConfig();
         expect(savedConfig.paydayEnabled, isTrue);
         expect(savedConfig.paydayDay, 10);
-        expect(savedConfig.defaultSalaryCents, 800000);
+        expect(savedConfig.defaultSalaryCents, isNull);
 
-        // Add another adjustment via '+ 补充记录' sheet (toInvestment 1000 -> spending stays 4000? No: netExternalInflow decreases by 1000? Wait: toInvestment = 1000 reduces netExternalInflow to 7000 -> estimatedSpending = 7000 - 4000 = 3000)
+        // Add toInvestment 1000 via '+ 登记排除' (all 4 chips present) -> spending drops to ¥3,000.00
         final listFinder = find.byKey(const Key('payday_expense_list'));
         await scrollUntilFound(
           tester,
@@ -517,19 +530,25 @@ void main() {
         await tester.tap(find.byKey(const Key('add_adjustment_button')));
         await tester.pumpAndSettle();
 
+        expect(find.text('登记非消费排除'), findsOneWidget);
+        for (final label in ['工资', '其他收入', '转入投资', '投资赎回']) {
+          expect(
+            find.descendant(
+              of: find.byType(BottomSheet),
+              matching: find.text(label),
+            ),
+            findsOneWidget,
+          );
+        }
         await tester.tap(find.text('转入投资'));
         await tester.pumpAndSettle();
         await tester.enterText(
-          find.descendant(
-            of: find.byType(BottomSheet),
-            matching: find.byType(TextField),
-          ).first,
+          find.byKey(const Key('adjustment_amount_field')),
           '1000',
         );
         await tester.tap(find.text('保存记录'));
         await tester.pumpAndSettle();
 
-        // Scroll back up to verify hero card updated to ¥3,000.00
         final listScrollable = find
             .descendant(
               of: listFinder,
@@ -552,14 +571,14 @@ void main() {
         );
         expect(find.byType(BarChart), findsOneWidget);
 
-        // Delete the transfer adjustment and verify spending returns to ¥4,000.00
+        // Delete newest exclusion (转入投资 1000) -> spending returns to ¥4,000.00
         await tester.scrollUntilVisible(
-          find.byIcon(Icons.delete_outline_rounded).last,
+          find.byIcon(Icons.delete_outline_rounded).first,
           -250,
           scrollable: listScrollable,
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(Icons.delete_outline_rounded).last);
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded).first);
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(
           find.byKey(const Key('payday_spending_hero_card')),
@@ -577,13 +596,25 @@ void main() {
       'MonthlySummaryTab renders >100% debt ratio on negative net worth and masks amounts in MonthlySummaryTab and PaydayExpenseTab',
       (WidgetTester tester) async {
         final now = DateTime(2026, 12, 12, 10, 0);
-        await accountRepo.createAccount(
+        final loanId = await accountRepo.createAccount(
           name: '消费贷',
           category: AssetCategory.liability,
           iconKey: 'debt',
           accentColor: 0xFFF43F5E,
           initialBalanceCents: 500000,
           initialDateKey: '2026-12-01',
+          now: now,
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: loanId,
+          recordDate: '2026-12-10',
+          balanceCents: 500000,
+          now: now,
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: loanId,
+          recordDate: '2026-12-12',
+          balanceCents: 500000,
           now: now,
         );
         await payCycleRepo.saveConfig(
@@ -700,7 +731,7 @@ void main() {
     );
 
     testWidgets(
-      'PaydayExpenseTab supports edit_cycle_start_button override, stale selectedCycleKey fallback, and fractional salary pre-fill',
+      'PaydayExpenseTab supports edit_cycle_start_button override and stale selectedCycleKey fallback',
       (WidgetTester tester) async {
         final now = DateTime(2026, 12, 12, 10, 0);
         await accountRepo.createAccount(
@@ -713,7 +744,6 @@ void main() {
           now: now,
         );
 
-        // 1. Pre-save fractional salary while paydayEnabled == false to verify onboarding pre-fill.
         await payCycleRepo.saveConfig(
           const PaydayConfig(
             paydayEnabled: false,
@@ -725,12 +755,9 @@ void main() {
         await tester.tap(find.text('消费推算'));
         await tester.pumpAndSettle();
 
-        final salaryField = tester.widget<TextField>(
-          find.byKey(const Key('default_salary_field')),
-        );
-        expect(salaryField.controller?.text, '15000.50');
+        expect(find.byKey(const Key('default_salary_field')), findsNothing);
 
-        // Enable payday and verify configured view renders.
+        // Enable payday and verify configured view renders (without legacy defaultSalaryCents).
         final enableBtn = find.text('启用发薪周期推算');
         await scrollUntilFound(
           tester,
@@ -740,6 +767,10 @@ void main() {
         await tester.tap(enableBtn);
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('edit_cycle_start_button')), findsOneWidget);
+        expect(
+          (await payCycleRepo.getConfig()).defaultSalaryCents,
+          isNull,
+        );
 
         // 2. Test edit_cycle_start_button -> showDatePicker -> overrideCycleStartDate to 2026-12-08.
         await tester.tap(find.byKey(const Key('edit_cycle_start_button')));
@@ -770,8 +801,15 @@ void main() {
     );
 
     testWidgets(
-      'PaydayExpenseTab renders first-cycle baseline hint when isFirstCycleFallback is true and hides it when prior snapshot exists',
+      'PaydayExpenseTab renders baselineOnly, first-cycle fallback hint, and clears hint once pre-cycle snapshot exists (360x780 @ 1.3x)',
       (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
         final now = DateTime(2026, 12, 12, 10, 0);
         final cashId = await accountRepo.createAccount(
           name: '招商银行',
@@ -794,10 +832,28 @@ void main() {
         await tester.tap(find.text('消费推算'));
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('first_cycle_fallback_banner')), findsOneWidget);
-        expect(find.text('首期以首个快照日 2026-12-11 为基准'), findsOneWidget);
+        // First-ever single snapshot inside cycle -> baselineOnly banner
+        expect(find.byKey(const Key('cycle_baseline_only_banner')), findsOneWidget);
+        expect(find.textContaining('2026-12-11'), findsOneWidget);
+        expect(tester.takeException(), isNull);
 
-        // Once a pre-cycle snapshot exists on 2026-12-09, the hint disappears.
+        // Second snapshot on 2026-12-12 -> ready with first_cycle_fallback_banner
+        await tester.runAsync(() async {
+          await snapshotRepo.upsertDailyBalance(
+            accountId: cashId,
+            recordDate: '2026-12-12',
+            balanceCents: 900000,
+            now: now,
+          );
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('first_cycle_fallback_banner')), findsOneWidget);
+        expect(find.text('首期以首个记账日 2026-12-11 为期初基准'), findsOneWidget);
+        expect(find.text('¥1,000.00'), findsAtLeastNWidgets(1));
+        expect(tester.takeException(), isNull);
+
+        // Once a pre-cycle snapshot exists on 2026-12-09 (11,000), fallback hint disappears and spending = 2,000.
         await tester.runAsync(() async {
           await snapshotRepo.upsertDailyBalance(
             accountId: cashId,
@@ -809,6 +865,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('first_cycle_fallback_banner')), findsNothing);
+        expect(find.text('¥2,000.00'), findsAtLeastNWidgets(1));
+        expect(tester.takeException(), isNull);
 
         await cleanupTreeAndDb(tester);
       },
@@ -1240,16 +1298,20 @@ void main() {
         );
         expect(
           find.descendant(
-            of: find.byKey(const Key('recent_change_since_month_start')),
-            matching: find.text('12天'),
+            of: find.byKey(const Key('recent_change_since_period_start')),
+            matching: find.text('11-30 → 12-12 · 12天'),
           ),
           findsOneWidget,
         );
         expect(
           find.descendant(
-            of: find.byKey(const Key('recent_change_since_month_start')),
+            of: find.byKey(const Key('recent_change_since_period_start')),
             matching: find.text('-¥1,150.00'),
           ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('流动资金 − 负债')),
           findsOneWidget,
         );
         expect(tester.takeException(), isNull);
@@ -1265,6 +1327,98 @@ void main() {
           ),
           findsNWidgets(4),
         );
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'PaydayExpenseTab masks _AdjustmentSheet amount in privacy mode, writes null cycleKey, shows 已含排除项 even when net exclusion is 0, and stays overflow-free at 360x640 @ 1.3x',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        final cmbId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 1000000, // 10,000 on Dec 9
+          initialDateKey: '2026-12-09',
+          now: DateTime(2026, 12, 9, 9),
+        );
+        await snapshotRepo.upsertDailyBalance(
+          accountId: cmbId,
+          recordDate: '2026-12-12',
+          balanceCents: 1500000, // +5,000 unexcluded -> negative spending warning!
+          now: DateTime(2026, 12, 12, 9),
+        );
+        // Add offsetting inflow + toInvestment (net 0) so hasAdjustments is still true!
+        await payCycleRepo.addAdjustment(
+          recordDate: '2026-12-10',
+          type: AdjustmentType.otherInflow,
+          amountCents: 100000,
+          label: '朋友转入',
+          now: DateTime(2026, 12, 10, 9),
+        );
+        await payCycleRepo.addAdjustment(
+          recordDate: '2026-12-11',
+          type: AdjustmentType.toInvestment,
+          amountCents: 100000,
+          label: '定投转出',
+          now: DateTime(2026, 12, 11, 9),
+        );
+        await payCycleRepo.saveConfig(
+          const PaydayConfig(paydayEnabled: true, paydayDay: 10),
+        );
+        await payCycleRepo.upsertCycle(
+          const PayCycleRow(
+            cycleKey: '2026-12',
+            startDate: '2026-12-10',
+            endDate: '2027-01-09',
+            isManualOverride: false,
+          ),
+        );
+
+        await pumpAnalytics(tester, masked: true);
+        await tester.tap(find.text('消费推算'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('negative_spending_banner')), findsOneWidget);
+        expect(find.textContaining('已含排除项'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Open quick add exclusion while masked -> amount TextField has obscureText == true.
+        await scrollUntilFound(
+          tester,
+          find.byKey(const Key('quick_add_exclusion_button')),
+          find.byKey(const Key('payday_expense_list')),
+        );
+        await tester.tap(find.byKey(const Key('quick_add_exclusion_button')));
+        await tester.pumpAndSettle();
+
+        final amountField = tester.widget<TextField>(
+          find.byKey(const Key('adjustment_amount_field')),
+        );
+        expect(amountField.obscureText, isTrue);
+
+        await tester.enterText(
+          find.byKey(const Key('adjustment_amount_field')),
+          '8000',
+        );
+        await tester.tap(find.text('保存记录'));
+        await tester.pumpAndSettle();
+
+        final allAdjs = await tester.runAsync(
+          () => payCycleRepo.getAllAdjustments(),
+        );
+        final salaryAdj = allAdjs!.firstWhere((a) => a.amountCents == 800000);
+        expect(salaryAdj.cycleKey, isNull);
+        expect(tester.takeException(), isNull);
 
         await cleanupTreeAndDb(tester);
       },

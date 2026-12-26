@@ -69,13 +69,13 @@ class PayCycles extends Table {
 
 @DataClassName('CycleAdjustmentRow')
 @TableIndex(
-  name: 'idx_cycle_adjustments_cycle_created',
-  columns: {#cycleKey, #createdAt},
+  name: 'idx_cycle_adjustments_date_created',
+  columns: {#recordDate, #createdAt},
 )
 class CycleAdjustments extends Table {
   TextColumn get id => text()();
-  TextColumn get cycleKey =>
-      text().references(PayCycles, #cycleKey, onDelete: KeyAction.cascade)();
+  TextColumn get cycleKey => text().nullable()();
+  TextColumn get recordDate => text()();
   TextColumn get type => text()();
   IntColumn get amountCents => integer()();
   TextColumn get label => text().nullable()();
@@ -110,7 +110,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.defaults() : super(driftDatabase(name: 'clear_asset'));
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -124,7 +124,45 @@ class AppDatabase extends _$AppDatabase {
           if (from < 3) {
             await m.createIndex(idxBalanceEditLogsAccountEdited);
             await m.createIndex(idxBalanceEditLogsAccountDateEdited);
-            await m.createIndex(idxCycleAdjustmentsCycleCreated);
+          }
+          if (from < 4) {
+            await customStatement('''
+              CREATE TABLE cycle_adjustments_new (
+                id TEXT NOT NULL PRIMARY KEY,
+                cycle_key TEXT,
+                record_date TEXT NOT NULL,
+                type TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                label TEXT,
+                created_at TEXT NOT NULL
+              )
+            ''');
+            await customStatement('''
+              INSERT INTO cycle_adjustments_new (
+                id, cycle_key, record_date, type, amount_cents, label, created_at
+              )
+              SELECT
+                ca.id,
+                ca.cycle_key,
+                COALESCE(
+                  (SELECT pc.start_date FROM pay_cycles pc WHERE pc.cycle_key = ca.cycle_key),
+                  CASE
+                    WHEN ca.created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                      THEN substr(ca.created_at, 1, 10)
+                    ELSE '2000-01-01'
+                  END
+                ),
+                ca.type,
+                ca.amount_cents,
+                ca.label,
+                ca.created_at
+              FROM cycle_adjustments ca
+            ''');
+            await customStatement('DROP TABLE cycle_adjustments');
+            await customStatement(
+              'ALTER TABLE cycle_adjustments_new RENAME TO cycle_adjustments',
+            );
+            await m.createIndex(idxCycleAdjustmentsDateCreated);
           }
         },
         beforeOpen: (OpeningDetails details) async {

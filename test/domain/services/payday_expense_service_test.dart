@@ -41,7 +41,8 @@ BalanceSnapshotRow _snapshot({
 
 CycleAdjustmentRow _adjustment({
   required String id,
-  required String cycleKey,
+  String? cycleKey,
+  required String recordDate,
   required AdjustmentType type,
   required int cents,
   String? label,
@@ -49,10 +50,11 @@ CycleAdjustmentRow _adjustment({
   return CycleAdjustmentRow(
     id: id,
     cycleKey: cycleKey,
+    recordDate: recordDate,
     type: type.storageValue,
     amountCents: cents,
     label: label,
-    createdAt: '2026-12-10T08:00:00.000000Z',
+    createdAt: '${recordDate}T08:00:00.000000Z',
   );
 }
 
@@ -61,59 +63,85 @@ void main() {
 
   group('PaydayExpenseService.evaluateCycle', () {
     test(
-      'standard payday math: Dec 9 liquidNet=1000000, Dec 10 salary=800000 (confirmed), Jan 9 liquidNet=1400000 -> estimatedSpending=400000, savingsRate=0.5',
+      'dated income exclusion: Dec 16 liquidNet=500000, Dec 17 salary=1000000 + spend 20000 -> Day 1 spending=20000; Dec 22 friend transfer=50000 + spend 160000 -> total spending=180000',
       () {
         final accounts = [
           _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
         ];
         final snapshots = [
-          _snapshot(accountId: 'cmb', date: '2026-12-09', cents: 1000000),
-          _snapshot(accountId: 'cmb', date: '2027-01-09', cents: 1400000),
+          _snapshot(accountId: 'cmb', date: '2026-12-16', cents: 500000),
+          _snapshot(accountId: 'cmb', date: '2026-12-17', cents: 1480000),
+          _snapshot(accountId: 'cmb', date: '2026-12-25', cents: 1370000),
         ];
         final adjustments = [
+          // Boundary: 12-16 belongs to previous cycle and MUST be excluded from (12-16, endRef].
+          _adjustment(
+            id: 'adj-prev',
+            cycleKey: '2026-11',
+            recordDate: '2026-12-16',
+            type: AdjustmentType.otherInflow,
+            cents: 999999,
+          ),
           _adjustment(
             id: 'adj-sal',
             cycleKey: '2026-12',
+            recordDate: '2026-12-17',
             type: AdjustmentType.salary,
-            cents: 800000,
-            label: '12月工资',
+            cents: 1000000,
+            label: '实发工资',
+          ),
+          _adjustment(
+            id: 'adj-friend',
+            recordDate: '2026-12-22',
+            type: AdjustmentType.otherInflow,
+            cents: 50000,
+            label: '朋友转账',
           ),
         ];
         const cycle = PayCycleRow(
           cycleKey: '2026-12',
-          startDate: '2026-12-10',
-          endDate: '2027-01-09',
+          startDate: '2026-12-17',
+          endDate: '2027-01-16',
           isManualOverride: false,
         );
 
-        final report = service.evaluateCycle(
+        // Day 1 (12-17): immediately ready with pre-cycle 12-16 anchor!
+        final day1 = service.evaluateCycle(
           cycle: cycle,
-          todayKey: '2027-01-09',
+          todayKey: '2026-12-17',
           accounts: accounts,
           snapshots: snapshots,
           adjustments: adjustments,
         );
+        expect(day1.dataStatus, PayCycleDataStatus.ready);
+        expect(day1.isInProgress, isTrue);
+        expect(day1.remainingDays, 31);
+        expect(day1.startRefDate, '2026-12-16');
+        expect(day1.endRefDate, '2026-12-17');
+        expect(day1.carriedFromDate, '2026-12-16');
+        expect(day1.isStartCarriedForward, isFalse);
+        expect(day1.elapsedDays, 1);
+        expect(day1.netExcludedInflowCents, 1000000);
+        expect(day1.estimatedSpendingCents, 20000);
+        expect(day1.dailyAverageCents, 20000);
+        expect(day1.savingsRate, closeTo(0.98, 1e-12));
 
-        expect(report.cycleKey, '2026-12');
-        expect(report.startDate, '2026-12-10');
-        expect(report.endDate, '2027-01-09');
-        expect(report.startRefDate, '2026-12-09');
-        expect(report.endRefDate, '2027-01-09');
-        expect(report.isManualOverride, isFalse);
-        expect(report.isFirstCycleFallback, isFalse);
-        expect(report.startLiquidNetCents, 1000000);
-        expect(report.endLiquidNetCents, 1400000);
-        expect(report.liquidNetDeltaCents, 400000);
-        expect(report.totalSalaryCents, 800000);
-        expect(report.totalOtherInflowCents, 0);
-        expect(report.totalToInvestmentCents, 0);
-        expect(report.totalFromInvestmentCents, 0);
-        expect(report.netExternalInflowCents, 800000);
-        expect(report.estimatedSpendingCents, 400000);
-        expect(report.dailyAverageCents, 400000 ~/ 31);
-        expect(report.savingsRate, closeTo(0.5, 1e-12));
-        expect(report.hasNegativeSpendingWarning, isFalse);
-        expect(report.hasConfirmedSalary, isTrue);
+        // On 12-26 with latest snapshot on 12-25: endRefDate stays 12-25 (9 days, not 10).
+        final dec26 = service.evaluateCycle(
+          cycle: cycle,
+          todayKey: '2026-12-26',
+          accounts: accounts,
+          snapshots: snapshots,
+          adjustments: adjustments,
+        );
+        expect(dec26.endRefDate, '2026-12-25');
+        expect(dec26.elapsedDays, 9);
+        expect(dec26.netExcludedInflowCents, 1050000);
+        expect(dec26.estimatedSpendingCents, 180000);
+        expect(dec26.dailyAverageCents, 20000);
+        expect(dec26.savingsRate, closeTo((1050000 - 180000) / 1050000, 1e-12));
+        expect(dec26.hasNegativeSpendingWarning, isFalse);
+        expect(dec26.hasConfirmedSalary, isTrue);
       },
     );
 
@@ -138,6 +166,7 @@ void main() {
         _adjustment(
           id: 'adj-sal',
           cycleKey: '2026-12',
+          recordDate: '2026-12-10',
           type: AdjustmentType.salary,
           cents: 800000,
         ),
@@ -178,14 +207,10 @@ void main() {
           _account(id: 'cc', name: '招行信用卡', category: AssetCategory.liability),
         ];
         final snapshots = [
-          // Before payday: debit = 1,000,000, credit card = 0 -> liquidNet = 1,000,000
           _snapshot(accountId: 'cmb', date: '2026-12-09', cents: 1000000),
           _snapshot(accountId: 'cc', date: '2026-12-09', cents: 0),
-          // Dec 10 payday: salary 800,000 arrives -> debit = 1,800,000
           _snapshot(accountId: 'cmb', date: '2026-12-10', cents: 1800000),
-          // Dec 15: spend 200,000 on credit card -> debit = 1,800,000, cc = 200,000 -> liquidNet = 1,600,000
           _snapshot(accountId: 'cc', date: '2026-12-15', cents: 200000),
-          // Dec 22: pay off 200,000 credit card from debit -> debit = 1,600,000, cc = 0 -> liquidNet = 1,600,000
           _snapshot(accountId: 'cmb', date: '2026-12-22', cents: 1600000),
           _snapshot(accountId: 'cc', date: '2026-12-22', cents: 0),
         ];
@@ -193,6 +218,7 @@ void main() {
           _adjustment(
             id: 'adj-sal',
             cycleKey: '2026-12',
+            recordDate: '2026-12-10',
             type: AdjustmentType.salary,
             cents: 800000,
           ),
@@ -230,52 +256,52 @@ void main() {
     );
 
     test(
-      'transfer_to_investment adjustment prevents bank-to-fund transfer from inflating estimatedSpending',
+      '4-type dated exclusions calibrate spending accurately and ignore dates outside (startRefDate, endRefDate]',
       () {
         final accounts = [
           _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
           _account(id: 'fund', name: '沪深300', category: AssetCategory.investment),
         ];
         final snapshots = [
-          _snapshot(accountId: 'cmb', date: '2026-12-09', cents: 1000000),
-          _snapshot(accountId: 'fund', date: '2026-12-09', cents: 0),
-          // Salary 800,000 + bonus 100,000 + redemption 50,000 - transfer to fund 300,000 - spending 250,000
-          // End liquid = 1,000,000 + 800,000 + 100,000 + 50,000 - 300,000 - 250,000 = 1,400,000
+          // Pre-cycle balance carried forward from Dec 5 -> Dec 9
+          _snapshot(accountId: 'cmb', date: '2026-12-05', cents: 1000000),
+          _snapshot(accountId: 'fund', date: '2026-12-05', cents: 0),
+          // +800,000 salary +100,000 bonus +50,000 redemption -300,000 to fund -250,000 spending -> 1,400,000
           _snapshot(accountId: 'cmb', date: '2027-01-09', cents: 1400000),
           _snapshot(accountId: 'fund', date: '2027-01-09', cents: 250000),
         ];
         final adjustments = [
           _adjustment(
             id: 'sal',
-            cycleKey: '2026-12',
+            recordDate: '2026-12-10',
             type: AdjustmentType.salary,
             cents: 800000,
           ),
           _adjustment(
             id: 'other',
-            cycleKey: '2026-12',
+            recordDate: '2026-12-18',
             type: AdjustmentType.otherInflow,
             cents: 100000,
             label: '报销',
           ),
           _adjustment(
             id: 'from-inv',
-            cycleKey: '2026-12',
+            recordDate: '2026-12-20',
             type: AdjustmentType.fromInvestment,
             cents: 50000,
             label: '赎回基金',
           ),
           _adjustment(
             id: 'to-inv',
-            cycleKey: '2026-12',
+            recordDate: '2026-12-25',
             type: AdjustmentType.toInvestment,
             cents: 300000,
             label: '定投基金',
           ),
-          // Adjustment from another cycle must be ignored.
+          // Out-of-window adjustment on Dec 9 must be ignored.
           _adjustment(
-            id: 'other-cycle-sal',
-            cycleKey: '2026-11',
+            id: 'prev-cycle-sal',
+            recordDate: '2026-12-09',
             type: AdjustmentType.salary,
             cents: 999999,
           ),
@@ -295,35 +321,29 @@ void main() {
           adjustments: adjustments,
         );
 
+        expect(report.isStartCarriedForward, isTrue);
+        expect(report.carriedFromDate, '2026-12-05');
         expect(report.totalSalaryCents, 800000);
         expect(report.totalOtherInflowCents, 100000);
         expect(report.totalFromInvestmentCents, 50000);
         expect(report.totalToInvestmentCents, 300000);
-        expect(report.netExternalInflowCents, 650000);
+        expect(report.netExcludedInflowCents, 650000);
         expect(report.liquidNetDeltaCents, 400000);
         expect(report.estimatedSpendingCents, 250000);
+        expect(report.savingsRate, closeTo(650000 / 900000, 1e-12));
         expect(report.hasNegativeSpendingWarning, isFalse);
       },
     );
 
     test(
-      'negative estimatedSpending sets hasNegativeSpendingWarning = true without crashing',
+      'negative estimatedSpending sets hasNegativeSpendingWarning = true when inflow is unexcluded',
       () {
         final accounts = [
           _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
         ];
         final snapshots = [
-          _snapshot(accountId: 'cmb', date: '2026-12-09', cents: 1000000),
-          // User received an unrecorded 500,000 bonus -> liquidNet jumps by 1,100,000
-          _snapshot(accountId: 'cmb', date: '2027-01-09', cents: 2100000),
-        ];
-        final adjustments = [
-          _adjustment(
-            id: 'sal',
-            cycleKey: '2026-12',
-            type: AdjustmentType.salary,
-            cents: 800000,
-          ),
+          _snapshot(accountId: 'cmb', date: '2026-12-09', cents: 500000),
+          _snapshot(accountId: 'cmb', date: '2026-12-10', cents: 1480000),
         ];
         const cycle = PayCycleRow(
           cycleKey: '2026-12',
@@ -334,42 +354,24 @@ void main() {
 
         final report = service.evaluateCycle(
           cycle: cycle,
-          todayKey: '2027-01-09',
-          accounts: accounts,
-          snapshots: snapshots,
-          adjustments: adjustments,
-        );
-
-        expect(report.estimatedSpendingCents, -300000);
-        expect(report.hasNegativeSpendingWarning, isTrue);
-        expect(report.hasConfirmedSalary, isTrue);
-
-        // No adjustments at all -> netExternalInflow == 0 -> savingsRate is null, hasConfirmedSalary is false.
-        final unconfirmedReport = service.evaluateCycle(
-          cycle: cycle,
-          todayKey: '2027-01-09',
+          todayKey: '2026-12-12',
           accounts: accounts,
           snapshots: snapshots,
           adjustments: const [],
         );
-        expect(unconfirmedReport.netExternalInflowCents, 0);
-        expect(unconfirmedReport.estimatedSpendingCents, -1100000);
-        expect(unconfirmedReport.savingsRate, isNull);
-        expect(unconfirmedReport.hasNegativeSpendingWarning, isTrue);
-        expect(unconfirmedReport.hasConfirmedSalary, isFalse);
+
+        expect(report.estimatedSpendingCents, -980000);
+        expect(report.hasNegativeSpendingWarning, isTrue);
+        expect(report.hasConfirmedSalary, isFalse);
+        expect(report.savingsRate, isNull);
       },
     );
 
     test(
-      'first-ever cycle with no snapshot before cycle.startDate falls back StartRefDate to earliest snapshot within cycle and sets isFirstCycleFallback = true',
+      'handles noSnapshot, first-cycle baselineOnly, first-cycle fallback ready, and caps endRefDate at latest actual snapshot date',
       () {
         final accounts = [
           _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
-        ];
-        final snapshots = [
-          // First snapshot ever is 5 days into the cycle
-          _snapshot(accountId: 'cmb', date: '2026-12-15', cents: 1500000),
-          _snapshot(accountId: 'cmb', date: '2026-12-25', cents: 1200000),
         ];
         const cycle = PayCycleRow(
           cycleKey: '2026-12',
@@ -378,50 +380,70 @@ void main() {
           isManualOverride: false,
         );
 
-        final report = service.evaluateCycle(
+        // 0 snapshots inside cycle -> noSnapshot (even if pre-cycle snapshot exists).
+        final emptyReport = service.evaluateCycle(
           cycle: cycle,
           todayKey: '2026-12-25',
           accounts: accounts,
-          snapshots: snapshots,
+          snapshots: [
+            _snapshot(accountId: 'cmb', date: '2026-12-09', cents: 1000000),
+          ],
           adjustments: const [],
         );
+        expect(emptyReport.dataStatus, PayCycleDataStatus.noSnapshot);
+        expect(emptyReport.startRefDate, isNull);
+        expect(emptyReport.endRefDate, isNull);
+        expect(emptyReport.elapsedDays, 0);
 
-        expect(report.isFirstCycleFallback, isTrue);
-        expect(report.startRefDate, '2026-12-15');
-        expect(report.endRefDate, '2026-12-25');
-        expect(report.startLiquidNetCents, 1500000);
-        expect(report.endLiquidNetCents, 1200000);
-        expect(report.liquidNetDeltaCents, -300000);
-        expect(report.estimatedSpendingCents, 300000);
-        expect(report.dailyAverageCents, 300000 ~/ 10);
-
-        // Single-day first snapshot (daysBetween == 0) clamps elapsedDays to 1 without divide-by-zero.
-        final singleDayReport = service.evaluateCycle(
+        // First-ever user with 1 snapshot inside cycle -> baselineOnly.
+        final singleReport = service.evaluateCycle(
           cycle: cycle,
-          todayKey: '2026-12-15',
+          todayKey: '2026-12-25',
           accounts: accounts,
-          snapshots: snapshots,
+          snapshots: [
+            _snapshot(accountId: 'cmb', date: '2026-12-15', cents: 1500000),
+          ],
           adjustments: const [],
         );
-        expect(singleDayReport.isFirstCycleFallback, isTrue);
-        expect(singleDayReport.startRefDate, '2026-12-15');
-        expect(singleDayReport.endRefDate, '2026-12-15');
-        expect(singleDayReport.estimatedSpendingCents, 0);
-        expect(singleDayReport.dailyAverageCents, 0);
+        expect(singleReport.dataStatus, PayCycleDataStatus.baselineOnly);
+        expect(singleReport.isFirstCycleFallback, isTrue);
+        expect(singleReport.startRefDate, '2026-12-15');
+        expect(singleReport.endRefDate, '2026-12-15');
+        expect(singleReport.startLiquidNetCents, 1500000);
 
-        // No snapshots at all falls back to cycle.startDate with isFirstCycleFallback = true.
-        final emptyReport = service.evaluateCycle(
+        // First-ever user with 2 snapshots (12-15 & 12-20), evaluated on 12-25:
+        // endRefDate MUST stay 12-20 (5 days), and exclusion on 12-15 (== startRef) is NOT double-counted.
+        final fallbackReady = service.evaluateCycle(
           cycle: cycle,
-          todayKey: '2026-12-15',
+          todayKey: '2026-12-25',
           accounts: accounts,
-          snapshots: const [],
-          adjustments: const [],
+          snapshots: [
+            _snapshot(accountId: 'cmb', date: '2026-12-15', cents: 1500000),
+            _snapshot(accountId: 'cmb', date: '2026-12-20', cents: 1200000),
+          ],
+          adjustments: [
+            _adjustment(
+              id: 'same-day-initial',
+              recordDate: '2026-12-15',
+              type: AdjustmentType.salary,
+              cents: 800000,
+            ),
+            _adjustment(
+              id: 'mid-transfer',
+              recordDate: '2026-12-18',
+              type: AdjustmentType.otherInflow,
+              cents: 50000,
+            ),
+          ],
         );
-        expect(emptyReport.isFirstCycleFallback, isTrue);
-        expect(emptyReport.startRefDate, '2026-12-10');
-        expect(emptyReport.endRefDate, '2026-12-15');
-        expect(emptyReport.estimatedSpendingCents, 0);
-        expect(emptyReport.dailyAverageCents, 0);
+        expect(fallbackReady.dataStatus, PayCycleDataStatus.ready);
+        expect(fallbackReady.isFirstCycleFallback, isTrue);
+        expect(fallbackReady.startRefDate, '2026-12-15');
+        expect(fallbackReady.endRefDate, '2026-12-20');
+        expect(fallbackReady.elapsedDays, 5);
+        expect(fallbackReady.netExcludedInflowCents, 50000);
+        expect(fallbackReady.estimatedSpendingCents, 350000);
+        expect(fallbackReady.dailyAverageCents, 70000);
       },
     );
 
@@ -899,12 +921,14 @@ void main() {
           _adjustment(
             id: 'sal-jun',
             cycleKey: '2026-06',
+            recordDate: '2026-06-10',
             type: AdjustmentType.salary,
             cents: 500000,
           ),
           _adjustment(
             id: 'sal-jul',
             cycleKey: '2026-07',
+            recordDate: '2026-07-10',
             type: AdjustmentType.salary,
             cents: 800000,
           ),
@@ -974,13 +998,23 @@ void main() {
           reports.map((r) => r.cycleKey).toList(),
           ['2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07'],
         );
-        // Active cycle 2026-07 clamps endRefDate to todayKey and uses only 2026-07 adjustments.
+        // Active cycle 2026-07 has pre-cycle 2026-07-09 and in-cycle 2026-08-05 -> ready!
+        // Delta = +300,000, salary = 800,000 -> spending = 500,000.
+        expect(reports.last.dataStatus, PayCycleDataStatus.ready);
+        expect(reports.last.startRefDate, '2026-07-09');
         expect(reports.last.endRefDate, '2026-08-05');
         expect(reports.last.totalSalaryCents, 800000);
         expect(reports.last.estimatedSpendingCents, 500000);
-        // 2026-06 uses only 2026-06 adjustments (delta=0, salary=500000 -> spending=500000).
+        // 2026-06 carries forward from 2026-01-01 to 2026-06-09 and ends on 2026-07-09 -> ready,
+        // isolating its own 500,000 salary from 2026-07's 800,000 salary.
+        expect(reports[4].dataStatus, PayCycleDataStatus.ready);
+        expect(reports[4].startRefDate, '2026-06-09');
+        expect(reports[4].carriedFromDate, '2026-01-01');
+        expect(reports[4].endRefDate, '2026-07-09');
         expect(reports[4].totalSalaryCents, 500000);
         expect(reports[4].estimatedSpendingCents, 500000);
+        // 2026-05 has no in-cycle snapshot -> noSnapshot.
+        expect(reports[3].dataStatus, PayCycleDataStatus.noSnapshot);
       },
     );
 
@@ -1071,6 +1105,7 @@ void main() {
           _adjustment(
             id: 'sal1',
             cycleKey: '2026-11',
+            recordDate: '2026-11-10',
             type: AdjustmentType.salary,
             cents: 1000000,
           ),
@@ -1085,9 +1120,93 @@ void main() {
         );
 
         expect(reports, hasLength(1));
-        // Only cmb counted: 1,300,000 - 1,000,000 = +300,000 liquid growth -> 1,000,000 - 300,000 = 700,000 spending
+        // Only cmb counted: 1,000,000 -> 1,300,000 (+300,000), salary 1,000,000 -> 700,000 spending
+        expect(reports.single.dataStatus, PayCycleDataStatus.ready);
         expect(reports.single.liquidNetDeltaCents, 300000);
         expect(reports.single.estimatedSpendingCents, 700000);
+        expect(reports.single.savingsRate, closeTo(0.3, 1e-12));
+      },
+    );
+
+    test(
+      'suppresses savingsRate (returns null) when confirmed salary exists alongside negative spending warning',
+      () {
+        final accounts = [
+          _account(id: 'cmb', name: '招商银行', category: AssetCategory.liquid),
+        ];
+        final snapshots = [
+          _snapshot(accountId: 'cmb', date: '2026-11-09', cents: 1000000),
+          // Liquid grew by +1,300,000, while only 1,000,000 salary was excluded -> -300,000 spending!
+          _snapshot(accountId: 'cmb', date: '2026-11-20', cents: 2300000),
+        ];
+        const cycle = PayCycleRow(
+          cycleKey: '2026-11',
+          startDate: '2026-11-10',
+          endDate: '2026-12-09',
+          isManualOverride: false,
+        );
+        final adjustments = [
+          _adjustment(
+            id: 'sal1',
+            cycleKey: null,
+            recordDate: '2026-11-10',
+            type: AdjustmentType.salary,
+            cents: 1000000,
+          ),
+        ];
+
+        final report = service.evaluateCycle(
+          cycle: cycle,
+          todayKey: '2026-11-20',
+          accounts: accounts,
+          snapshots: snapshots,
+          adjustments: adjustments,
+        );
+
+        expect(report.dataStatus, PayCycleDataStatus.ready);
+        expect(report.hasConfirmedSalary, isTrue);
+        expect(report.estimatedSpendingCents, -300000);
+        expect(report.hasNegativeSpendingWarning, isTrue);
+        expect(report.savingsRate, isNull);
+      },
+    );
+
+    test(
+      'resolveScheduledCycleStartDate resolves current cycle start across pre-payday, post-payday, and Friday-shifted boundaries',
+      () {
+        const config17 = PaydayConfig(
+          paydayEnabled: true,
+          paydayDay: 17,
+          shiftWeekendToFriday: false,
+        );
+        expect(
+          service.resolveScheduledCycleStartDate(
+            todayKey: '2026-12-20',
+            config: config17,
+          ),
+          '2026-12-17',
+        );
+        expect(
+          service.resolveScheduledCycleStartDate(
+            todayKey: '2026-12-10',
+            config: config17,
+          ),
+          '2026-11-17',
+        );
+
+        // 2026-11-01 is Sunday -> Friday shift moves Nov payday to 2026-10-30.
+        const config1Shift = PaydayConfig(
+          paydayEnabled: true,
+          paydayDay: 1,
+          shiftWeekendToFriday: true,
+        );
+        expect(
+          service.resolveScheduledCycleStartDate(
+            todayKey: '2026-10-31',
+            config: config1Shift,
+          ),
+          '2026-10-30',
+        );
       },
     );
   });

@@ -501,7 +501,20 @@ final class YearlySummary {
       );
 }
 
-/// Real-expense estimation report for a single pay cycle.
+/// Data completeness status for a payday cycle's liquid/liability snapshots.
+enum PayCycleDataStatus {
+  /// No included liquid/liability snapshots exist in `[startDate, cutoffDate]`.
+  noSnapshot,
+
+  /// Exactly one distinct snapshot date exists (starting line recorded only).
+  baselineOnly,
+
+  /// Two or more distinct snapshot dates exist and spending can be estimated.
+  ready,
+}
+
+/// Real-expense estimation report for a single pay cycle under the dated
+/// income-exclusion model (`startRefDate < recordDate <= endRefDate`).
 final class PayCycleReport {
   const PayCycleReport({
     required this.cycleKey,
@@ -509,6 +522,11 @@ final class PayCycleReport {
     required this.endDate,
     required this.startRefDate,
     required this.endRefDate,
+    this.carriedFromDate,
+    required this.dataStatus,
+    required this.isInProgress,
+    required this.elapsedDays,
+    required this.remainingDays,
     required this.isManualOverride,
     required this.isFirstCycleFallback,
     required this.startLiquidNetCents,
@@ -518,7 +536,7 @@ final class PayCycleReport {
     required this.totalOtherInflowCents,
     required this.totalToInvestmentCents,
     required this.totalFromInvestmentCents,
-    required this.netExternalInflowCents,
+    required this.netExcludedInflowCents,
     required this.estimatedSpendingCents,
     required this.dailyAverageCents,
     required this.savingsRate,
@@ -529,10 +547,31 @@ final class PayCycleReport {
   final String cycleKey;
   final String startDate;
   final String endDate;
-  final String startRefDate;
-  final String endRefDate;
+
+  /// Opening anchor date (`startDate - 1` when pre-cycle snapshots exist, or
+  /// the first snapshot date inside the cycle on first-cycle fallback), or
+  /// `null` when [dataStatus] is [PayCycleDataStatus.noSnapshot].
+  final String? startRefDate;
+
+  /// Latest actual included liquid/liability snapshot date inside
+  /// `[startDate, cutoffDate]`, or `null` when [dataStatus] is
+  /// [PayCycleDataStatus.noSnapshot].
+  final String? endRefDate;
+
+  /// Latest actual liquid/liability snapshot date `<= startRefDate` when
+  /// [startRefDate] is carried forward from an earlier date; `null` otherwise.
+  final String? carriedFromDate;
+
+  final PayCycleDataStatus dataStatus;
+  final bool isInProgress;
+  final int elapsedDays;
+  final int remainingDays;
   final bool isManualOverride;
+
+  /// `true` when no snapshot existed before [startDate] so [startRefDate] fell
+  /// back to the first snapshot date inside the cycle.
   final bool isFirstCycleFallback;
+
   final int startLiquidNetCents;
   final int endLiquidNetCents;
   final int liquidNetDeltaCents;
@@ -540,16 +579,34 @@ final class PayCycleReport {
   final int totalOtherInflowCents;
   final int totalToInvestmentCents;
   final int totalFromInvestmentCents;
-  final int netExternalInflowCents;
+
+  /// Net excluded non-expense inflow strictly within
+  /// `(startRefDate, endRefDate]`:
+  /// `totalSalaryCents + totalOtherInflowCents + totalFromInvestmentCents - totalToInvestmentCents`.
+  final int netExcludedInflowCents;
+
+  /// `(startLiquidNetCents - endLiquidNetCents) + netExcludedInflowCents`.
   final int estimatedSpendingCents;
+
   final int dailyAverageCents;
 
-  /// `(netExternalInflow - estimatedSpending) / netExternalInflow`, or `null`
-  /// when `netExternalInflowCents <= 0`.
+  /// `(incomeBase - estimatedSpending) / incomeBase` where
+  /// `incomeBase = totalSalaryCents + totalOtherInflowCents`, or `null` when
+  /// [dataStatus] is not [PayCycleDataStatus.ready], `totalSalaryCents <= 0`,
+  /// or `estimatedSpendingCents < 0` ([hasNegativeSpendingWarning] is `true`).
   final double? savingsRate;
 
   final bool hasNegativeSpendingWarning;
   final bool hasConfirmedSalary;
+
+  /// Liquid balance drop from opening anchor to end snapshot (`-liquidNetDeltaCents`).
+  int get balanceDropCents => startLiquidNetCents - endLiquidNetCents;
+
+  /// Whether [startRefDate] carried forward an earlier pre-cycle snapshot date.
+  bool get isStartCarriedForward =>
+      carriedFromDate != null &&
+      startRefDate != null &&
+      carriedFromDate != startRefDate;
 
   @override
   bool operator ==(Object other) {
@@ -560,6 +617,11 @@ final class PayCycleReport {
         other.endDate == endDate &&
         other.startRefDate == startRefDate &&
         other.endRefDate == endRefDate &&
+        other.carriedFromDate == carriedFromDate &&
+        other.dataStatus == dataStatus &&
+        other.isInProgress == isInProgress &&
+        other.elapsedDays == elapsedDays &&
+        other.remainingDays == remainingDays &&
         other.isManualOverride == isManualOverride &&
         other.isFirstCycleFallback == isFirstCycleFallback &&
         other.startLiquidNetCents == startLiquidNetCents &&
@@ -569,7 +631,7 @@ final class PayCycleReport {
         other.totalOtherInflowCents == totalOtherInflowCents &&
         other.totalToInvestmentCents == totalToInvestmentCents &&
         other.totalFromInvestmentCents == totalFromInvestmentCents &&
-        other.netExternalInflowCents == netExternalInflowCents &&
+        other.netExcludedInflowCents == netExcludedInflowCents &&
         other.estimatedSpendingCents == estimatedSpendingCents &&
         other.dailyAverageCents == dailyAverageCents &&
         other.savingsRate == savingsRate &&
@@ -578,12 +640,17 @@ final class PayCycleReport {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         cycleKey,
         startDate,
         endDate,
         startRefDate,
         endRefDate,
+        carriedFromDate,
+        dataStatus,
+        isInProgress,
+        elapsedDays,
+        remainingDays,
         isManualOverride,
         isFirstCycleFallback,
         startLiquidNetCents,
@@ -593,22 +660,51 @@ final class PayCycleReport {
         totalOtherInflowCents,
         totalToInvestmentCents,
         totalFromInvestmentCents,
-        netExternalInflowCents,
+        netExcludedInflowCents,
         estimatedSpendingCents,
         dailyAverageCents,
         savingsRate,
         hasNegativeSpendingWarning,
         hasConfirmedSalary,
-      );
+      ]);
 
   @override
   String toString() =>
-      'PayCycleReport(cycleKey: $cycleKey, '
+      'PayCycleReport(cycleKey: $cycleKey, status: $dataStatus, '
       'estimatedSpendingCents: $estimatedSpendingCents, '
       'savingsRate: $savingsRate)';
 }
 
-/// Net-worth change across a calendar-day comparison window in integer cents.
+/// Aggregated non-expense adjustments strictly inside a half-open window
+/// `(afterExclusive, upToInclusive]`.
+final class AdjustmentWindowSummary {
+  const AdjustmentWindowSummary({
+    required this.count,
+    required this.totalSalaryCents,
+    required this.totalOtherInflowCents,
+    required this.totalToInvestmentCents,
+    required this.totalFromInvestmentCents,
+  });
+
+  final int count;
+  final int totalSalaryCents;
+  final int totalOtherInflowCents;
+  final int totalToInvestmentCents;
+  final int totalFromInvestmentCents;
+
+  /// Net excluded non-expense inflow:
+  /// `salary + otherInflow + fromInvestment - toInvestment`.
+  int get netExcludedInflowCents =>
+      totalSalaryCents +
+      totalOtherInflowCents +
+      totalFromInvestmentCents -
+      totalToInvestmentCents;
+
+  bool get hasAdjustments => count > 0;
+}
+
+/// Net balance / real-spending change across a calendar-day comparison window
+/// in integer cents.
 class BalanceComparisonPeriod {
   const BalanceComparisonPeriod({
     required this.startRefDate,
@@ -618,6 +714,8 @@ class BalanceComparisonPeriod {
     required this.endNetWorthCents,
     required this.deltaCents,
     required this.dailyAverageDeltaCents,
+    this.excludedInflowCents = 0,
+    this.adjustmentCount = 0,
     this.isFirstMonthFallback = false,
   });
 
@@ -626,9 +724,29 @@ class BalanceComparisonPeriod {
   final int elapsedDays;
   final int startNetWorthCents;
   final int endNetWorthCents;
+
+  /// Net change after subtracting [excludedInflowCents] inside
+  /// `(startRefDate, endRefDate]`. Negative values mean net spending.
   final int deltaCents;
   final int dailyAverageDeltaCents;
+
+  /// Net non-expense inflow excluded strictly inside `(startRefDate, endRefDate]`.
+  final int excludedInflowCents;
+
+  /// Number of dated exclusion rows matched strictly inside
+  /// `(startRefDate, endRefDate]`.
+  final int adjustmentCount;
   final bool isFirstMonthFallback;
+
+  /// Whether at least one dated exclusion fell inside `(startRefDate, endRefDate]`.
+  bool get hasAdjustments => adjustmentCount > 0 || excludedInflowCents != 0;
+
+  /// Positive integer cents spent during the window (`-deltaCents`).
+  int get spendingCents => -deltaCents;
+
+  /// Daily average spending in integer cents (`spendingCents ~/ elapsedDays`).
+  int get dailyAverageSpendingCents =>
+      elapsedDays > 0 ? spendingCents ~/ elapsedDays : 0;
 
   @override
   bool operator ==(Object other) {
@@ -641,6 +759,8 @@ class BalanceComparisonPeriod {
         other.endNetWorthCents == endNetWorthCents &&
         other.deltaCents == deltaCents &&
         other.dailyAverageDeltaCents == dailyAverageDeltaCents &&
+        other.excludedInflowCents == excludedInflowCents &&
+        other.adjustmentCount == adjustmentCount &&
         other.isFirstMonthFallback == isFirstMonthFallback;
   }
 
@@ -653,21 +773,29 @@ class BalanceComparisonPeriod {
         endNetWorthCents,
         deltaCents,
         dailyAverageDeltaCents,
+        excludedInflowCents,
+        adjustmentCount,
         isFirstMonthFallback,
       );
 }
 
-/// Quick snapshot comparisons (`距上次记账` & `月初至今`) in integer cents.
+/// Quick snapshot comparisons (`距上次记账` & `月初至今` / `本周期至今`) in integer cents.
 class RecentBalanceComparison {
   const RecentBalanceComparison({
     this.latestDateKey,
     this.sinceLastRecord,
     this.sinceMonthStart,
+    this.isCycleScoped = false,
+    this.isLiquidOnly = false,
   });
 
   final String? latestDateKey;
   final BalanceComparisonPeriod? sinceLastRecord;
   final BalanceComparisonPeriod? sinceMonthStart;
+  final bool isCycleScoped;
+  final bool isLiquidOnly;
+
+  BalanceComparisonPeriod? get sincePeriodStart => sinceMonthStart;
 
   bool get isEmpty => sinceLastRecord == null && sinceMonthStart == null;
 
@@ -677,12 +805,19 @@ class RecentBalanceComparison {
     return other is RecentBalanceComparison &&
         other.latestDateKey == latestDateKey &&
         other.sinceLastRecord == sinceLastRecord &&
-        other.sinceMonthStart == sinceMonthStart;
+        other.sinceMonthStart == sinceMonthStart &&
+        other.isCycleScoped == isCycleScoped &&
+        other.isLiquidOnly == isLiquidOnly;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(latestDateKey, sinceLastRecord, sinceMonthStart);
+  int get hashCode => Object.hash(
+        latestDateKey,
+        sinceLastRecord,
+        sinceMonthStart,
+        isCycleScoped,
+        isLiquidOnly,
+      );
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {

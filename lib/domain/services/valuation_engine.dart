@@ -47,6 +47,31 @@ final class SnapshotIndex {
   /// Earliest `recordDate` across all indexed snapshots, or `null` if empty.
   final String? earliestDate;
 
+  /// Returns sorted ascending distinct snapshot dates within
+  /// `[minDate, maxDate]` (inclusive when provided), optionally filtered to
+  /// [accountIds].
+  List<String> distinctDates({
+    String? minDate,
+    String? maxDate,
+    Set<String>? accountIds,
+  }) {
+    final dates = <String>{};
+    for (final entry in _byAccount.entries) {
+      if (accountIds != null && !accountIds.contains(entry.key)) continue;
+      for (final row in entry.value) {
+        if (minDate != null && row.recordDate.compareTo(minDate) < 0) {
+          continue;
+        }
+        if (maxDate != null && row.recordDate.compareTo(maxDate) > 0) {
+          continue;
+        }
+        dates.add(row.recordDate);
+      }
+    }
+    final sorted = dates.toList(growable: false)..sort();
+    return sorted;
+  }
+
   /// Returns the carried-forward balance in integer cents for [accountId] on
   /// [dateKey] (`recordDate <= dateKey`), or `0` if none exists.
   int effectiveBalanceOn(String accountId, String dateKey) {
@@ -392,109 +417,233 @@ final class ValuationEngine {
         .toList(growable: false);
   }
 
-  /// Computes net-worth changes since the previous recorded snapshot date
-  /// (`prevDate < latestDate`) and since month-start (`prevMonthEnd`, or
-  /// earliest snapshot date during the first tracked month).
+  /// Computes balance changes since the previous recorded snapshot date
+  /// (`prevDate < latestDate`) and since either [periodStartDate] (when
+  /// supplied, e.g., current pay cycle start) or calendar month-start
+  /// (`prevMonthEnd`, or earliest snapshot date during the first tracked month).
+  ///
+  /// When [liquidOnly] is `true`, only `liquid` and `liability` accounts are
+  /// considered (both for date selection and valuation deltas) so investment
+  /// market swings do not contradict cashflow-based spending estimates.
+  ///
+  /// When [adjustments] are supplied, non-expense inflows strictly within each
+  /// window `(startRefDate, endRefDate]` are subtracted from `deltaCents` so
+  /// `-deltaCents` equals real spending after excluding income & investment
+  /// transfers.
   ///
   /// Strictly operates in integer cents (`int`) and never calls `DateTime.now()`.
+  /// Aggregates dated non-expense adjustments strictly inside the half-open
+  /// window `(afterExclusive, upToInclusive]` using integer cents.
+  static AdjustmentWindowSummary summarizeAdjustmentsInWindow(
+    List<CycleAdjustmentRow> adjustments, {
+    required String afterExclusive,
+    required String upToInclusive,
+  }) {
+    var count = 0;
+    var totalSalaryCents = 0;
+    var totalOtherInflowCents = 0;
+    var totalToInvestmentCents = 0;
+    var totalFromInvestmentCents = 0;
+
+    for (final adj in adjustments) {
+      if (adj.recordDate.compareTo(afterExclusive) <= 0 ||
+          adj.recordDate.compareTo(upToInclusive) > 0) {
+        continue;
+      }
+      count += 1;
+      switch (AdjustmentType.fromStorage(adj.type)) {
+        case AdjustmentType.salary:
+          totalSalaryCents += adj.amountCents;
+        case AdjustmentType.otherInflow:
+          totalOtherInflowCents += adj.amountCents;
+        case AdjustmentType.toInvestment:
+          totalToInvestmentCents += adj.amountCents;
+        case AdjustmentType.fromInvestment:
+          totalFromInvestmentCents += adj.amountCents;
+      }
+    }
+
+    return AdjustmentWindowSummary(
+      count: count,
+      totalSalaryCents: totalSalaryCents,
+      totalOtherInflowCents: totalOtherInflowCents,
+      totalToInvestmentCents: totalToInvestmentCents,
+      totalFromInvestmentCents: totalFromInvestmentCents,
+    );
+  }
+
   RecentBalanceComparison computeRecentComparison({
     required List<AccountRow> accounts,
     required List<BalanceSnapshotRow> snapshots,
     required String todayKey,
     bool includeExcluded = false,
+    bool liquidOnly = false,
+    String? periodStartDate,
+    List<CycleAdjustmentRow> adjustments = const [],
   }) {
     DateKey.parse(todayKey);
+    if (periodStartDate != null) {
+      DateKey.parse(periodStartDate);
+    }
+    final isCycleScoped = periodStartDate != null;
+    final parsedAccounts = _parseAccounts(accounts);
+    final eligibleLiquidIds = liquidOnly
+        ? <String>{
+            for (final item in parsedAccounts)
+              if ((includeExcluded || item.row.includeInTotal) &&
+                  (item.category == AssetCategory.liquid ||
+                      item.category == AssetCategory.liability))
+                item.row.id,
+          }
+        : null;
+
     final eligibleDatesSet = <String>{};
     for (final row in snapshots) {
-      if (row.recordDate.compareTo(todayKey) <= 0) {
-        eligibleDatesSet.add(row.recordDate);
+      if (row.recordDate.compareTo(todayKey) > 0) continue;
+      if (eligibleLiquidIds != null &&
+          !eligibleLiquidIds.contains(row.accountId)) {
+        continue;
       }
+      eligibleDatesSet.add(row.recordDate);
     }
     if (eligibleDatesSet.isEmpty) {
-      return const RecentBalanceComparison();
+      return RecentBalanceComparison(
+        isCycleScoped: isCycleScoped,
+        isLiquidOnly: liquidOnly,
+      );
     }
 
     final eligibleDates = eligibleDatesSet.toList()..sort();
     final latestDate = eligibleDates.last;
     final index = SnapshotIndex.fromSnapshots(snapshots);
-    final parsedAccounts = _parseAccounts(accounts);
-    final endNetWorthCents = index
-        ._evaluateParsed(
-          latestDate,
-          parsedAccounts,
-          includeExcluded: includeExcluded,
-        )
-        .netWorthCents;
+
+    int evalMetric(String dateKey) {
+      final val = index._evaluateParsed(
+        dateKey,
+        parsedAccounts,
+        includeExcluded: includeExcluded,
+      );
+      return liquidOnly ? val.liquidNetWorthCents : val.netWorthCents;
+    }
+
+    final endValueCents = evalMetric(latestDate);
 
     BalanceComparisonPeriod? sinceLastRecord;
     if (eligibleDates.length >= 2) {
       final prevDate = eligibleDates[eligibleDates.length - 2];
-      final startNetWorthCents = index
-          ._evaluateParsed(
-            prevDate,
-            parsedAccounts,
-            includeExcluded: includeExcluded,
-          )
-          .netWorthCents;
+      final startValueCents = evalMetric(prevDate);
       final elapsedDays = DateKey.daysBetween(prevDate, latestDate);
-      final deltaCents = endNetWorthCents - startNetWorthCents;
+      final adjSummary = summarizeAdjustmentsInWindow(
+        adjustments,
+        afterExclusive: prevDate,
+        upToInclusive: latestDate,
+      );
+      final excludedCents = adjSummary.netExcludedInflowCents;
+      final deltaCents = (endValueCents - startValueCents) - excludedCents;
       sinceLastRecord = BalanceComparisonPeriod(
         startRefDate: prevDate,
         endRefDate: latestDate,
         elapsedDays: elapsedDays,
-        startNetWorthCents: startNetWorthCents,
-        endNetWorthCents: endNetWorthCents,
+        startNetWorthCents: startValueCents,
+        endNetWorthCents: endValueCents,
         deltaCents: deltaCents,
         dailyAverageDeltaCents: deltaCents ~/ elapsedDays,
+        excludedInflowCents: excludedCents,
+        adjustmentCount: adjSummary.count,
       );
     }
 
     BalanceComparisonPeriod? sinceMonthStart;
-    final latestDt = DateKey.parse(latestDate);
-    final prevMonthEnd = DateKey.addDays(
-      DateKey.format(DateTime(latestDt.year, latestDt.month, 1)),
-      -1,
-    );
-    final earliestDate = eligibleDates.first;
-    final String? monthStartRef;
-    final bool isFirstMonthFallback;
-    if (earliestDate.compareTo(prevMonthEnd) <= 0) {
-      monthStartRef = prevMonthEnd;
-      isFirstMonthFallback = false;
-    } else if (earliestDate.compareTo(latestDate) < 0) {
-      monthStartRef = earliestDate;
-      isFirstMonthFallback = true;
+    if (periodStartDate != null) {
+      final inPeriodDates = eligibleDates
+          .where((d) => d.compareTo(periodStartDate) >= 0)
+          .toList(growable: false);
+      final hasPrePeriod =
+          eligibleDates.any((d) => d.compareTo(periodStartDate) < 0);
+      String? startRef;
+      var isFallback = false;
+      if (inPeriodDates.isNotEmpty && hasPrePeriod) {
+        startRef = DateKey.addDays(periodStartDate, -1);
+        isFallback = false;
+      } else if (inPeriodDates.length >= 2) {
+        startRef = inPeriodDates.first;
+        isFallback = true;
+      }
+      if (startRef != null) {
+        final endRef = inPeriodDates.last;
+        final startValueCents = evalMetric(startRef);
+        final elapsedDays = DateKey.daysBetween(startRef, endRef);
+        final adjSummary = summarizeAdjustmentsInWindow(
+          adjustments,
+          afterExclusive: startRef,
+          upToInclusive: endRef,
+        );
+        final excludedCents = adjSummary.netExcludedInflowCents;
+        final deltaCents = (endValueCents - startValueCents) - excludedCents;
+        sinceMonthStart = BalanceComparisonPeriod(
+          startRefDate: startRef,
+          endRefDate: endRef,
+          elapsedDays: elapsedDays,
+          startNetWorthCents: startValueCents,
+          endNetWorthCents: endValueCents,
+          deltaCents: deltaCents,
+          dailyAverageDeltaCents: deltaCents ~/ elapsedDays,
+          excludedInflowCents: excludedCents,
+          adjustmentCount: adjSummary.count,
+          isFirstMonthFallback: isFallback,
+        );
+      }
     } else {
-      monthStartRef = null;
-      isFirstMonthFallback = false;
-    }
-
-    if (monthStartRef != null) {
-      final startNetWorthCents = index
-          ._evaluateParsed(
-            monthStartRef,
-            parsedAccounts,
-            includeExcluded: includeExcluded,
-          )
-          .netWorthCents;
-      final elapsedDays = DateKey.daysBetween(monthStartRef, latestDate);
-      final deltaCents = endNetWorthCents - startNetWorthCents;
-      sinceMonthStart = BalanceComparisonPeriod(
-        startRefDate: monthStartRef,
-        endRefDate: latestDate,
-        elapsedDays: elapsedDays,
-        startNetWorthCents: startNetWorthCents,
-        endNetWorthCents: endNetWorthCents,
-        deltaCents: deltaCents,
-        dailyAverageDeltaCents: deltaCents ~/ elapsedDays,
-        isFirstMonthFallback: isFirstMonthFallback,
+      final latestDt = DateKey.parse(latestDate);
+      final prevMonthEnd = DateKey.addDays(
+        DateKey.format(DateTime(latestDt.year, latestDt.month, 1)),
+        -1,
       );
+      final earliestDate = eligibleDates.first;
+      final String? monthStartRef;
+      final bool isFirstMonthFallback;
+      if (earliestDate.compareTo(prevMonthEnd) <= 0) {
+        monthStartRef = prevMonthEnd;
+        isFirstMonthFallback = false;
+      } else if (earliestDate.compareTo(latestDate) < 0) {
+        monthStartRef = earliestDate;
+        isFirstMonthFallback = true;
+      } else {
+        monthStartRef = null;
+        isFirstMonthFallback = false;
+      }
+
+      if (monthStartRef != null) {
+        final startValueCents = evalMetric(monthStartRef);
+        final elapsedDays = DateKey.daysBetween(monthStartRef, latestDate);
+        final adjSummary = summarizeAdjustmentsInWindow(
+          adjustments,
+          afterExclusive: monthStartRef,
+          upToInclusive: latestDate,
+        );
+        final excludedCents = adjSummary.netExcludedInflowCents;
+        final deltaCents = (endValueCents - startValueCents) - excludedCents;
+        sinceMonthStart = BalanceComparisonPeriod(
+          startRefDate: monthStartRef,
+          endRefDate: latestDate,
+          elapsedDays: elapsedDays,
+          startNetWorthCents: startValueCents,
+          endNetWorthCents: endValueCents,
+          deltaCents: deltaCents,
+          dailyAverageDeltaCents: deltaCents ~/ elapsedDays,
+          excludedInflowCents: excludedCents,
+          adjustmentCount: adjSummary.count,
+          isFirstMonthFallback: isFirstMonthFallback,
+        );
+      }
     }
 
     return RecentBalanceComparison(
       latestDateKey: latestDate,
       sinceLastRecord: sinceLastRecord,
       sinceMonthStart: sinceMonthStart,
+      isCycleScoped: isCycleScoped,
+      isLiquidOnly: liquidOnly,
     );
   }
 

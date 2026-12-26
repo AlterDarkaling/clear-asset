@@ -309,44 +309,49 @@ void main() {
       expect(find.byKey(const Key('monthly_summary_hero_card')), findsOneWidget);
       expect(find.text('¥15,500.00'), findsWidgets);
 
-      // 5. Configure Payday (10th, salary 15000) & confirm salary -> verify real spending
+      // 5. Configure Payday (10th): Dec 9 = 6000, Dec 12 = 10500 (+4500 liquid delta).
+      // Before excluding salary -> negative spending warning (-4500); exclude actual 10000 salary -> 5500 real spending & 45.0% savings rate!
       await tester.tap(find.text('消费推算'));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('payday_onboarding_card')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('payday_day_dropdown')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('每月 10 日').last);
       await tester.pumpAndSettle();
 
       final paydayScrollable = find.descendant(
         of: find.byKey(const Key('payday_expense_list')),
         matching: find.byType(Scrollable),
       );
-      await tester.enterText(
-        find.byKey(const Key('default_salary_field')),
-        '15000',
+      expect(find.byKey(const Key('payday_onboarding_card')), findsOneWidget);
+      await scrollAndTap(
+        tester,
+        find.byKey(const Key('payday_day_dropdown')),
+        scrollable: paydayScrollable,
       );
+      await tester.tap(find.text('每月 10 日').last);
+      await tester.pumpAndSettle();
+
       await scrollAndTap(
         tester,
         find.text('启用发薪周期推算'),
         scrollable: paydayScrollable,
       );
 
-      await scrollAndTap(
-        tester,
-        find.byKey(const Key('confirm_salary_button')),
-        scrollable: paydayScrollable,
-      );
-
-      // Confirmed salary = 15000; liquidNetDelta = (9000 + 3000 - 1500) - (5000 + 1000) = 4500
-      // Real spending = 15000 - 4500 = 10500 (¥10,500.00)
       final spendingHero = find.byKey(const Key('payday_spending_hero_card'));
       expect(spendingHero, findsOneWidget);
+      expect(find.byKey(const Key('negative_spending_banner')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('quick_add_exclusion_button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('adjustment_amount_field')),
+        '10000',
+      );
+      await tester.tap(find.text('保存记录'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('negative_spending_banner')), findsNothing);
+      expect(find.text('储蓄率 45.0%'), findsOneWidget);
       expect(
         find.descendant(
           of: spendingHero,
-          matching: find.text('¥10,500.00'),
+          matching: find.text('¥5,500.00'),
         ),
         findsWidgets,
       );

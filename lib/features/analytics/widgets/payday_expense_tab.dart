@@ -8,13 +8,14 @@ import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
+import 'package:clear_asset/domain/services/payday_expense_service.dart';
 import 'package:clear_asset/features/analytics/analytics_providers.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Tab 3 of Analytics Center: Payday-cycle real expense estimator.
+/// Tab 3 of Analytics Center: Dated income-exclusion real expense estimator.
 class PaydayExpenseTab extends ConsumerStatefulWidget {
   const PaydayExpenseTab({super.key});
 
@@ -160,23 +161,43 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
 
     final bottomPad = 112 + MediaQuery.paddingOf(context).bottom;
     _resetScrollIfModeChanged(config.paydayEnabled);
-    final recentComparison =
-        ref.read(valuationEngineProvider).computeRecentComparison(
-              accounts: accounts,
-              snapshots: snapshots,
-              todayKey: todayKey,
-            );
 
     if (!config.paydayEnabled) {
+      final recentComparison =
+          ref.read(valuationEngineProvider).computeRecentComparison(
+                accounts: accounts,
+                snapshots: snapshots,
+                todayKey: todayKey,
+                liquidOnly: true,
+                adjustments: adjustments,
+              );
+      final recentAdjustmentsDesc = adjustments.reversed.toList(growable: false);
       return ListView(
         key: const Key('payday_expense_list'),
         controller: _scrollController,
         padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
         children: [
-          if (!recentComparison.isEmpty) ...[
-            _RecentBalanceChangesCard(
+          if (!recentComparison.isEmpty || adjustments.isNotEmpty) ...[
+            _QuickSpendingOverviewCard(
               comparison: recentComparison,
               masked: masked,
+              onAddExclusion: () => _openAddAdjustmentSheet(
+                todayKey: todayKey,
+                initialDateKey: recentComparison.latestDateKey ?? todayKey,
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+          if (recentAdjustmentsDesc.isNotEmpty) ...[
+            _CycleAdjustmentsCard(
+              title: '已登记排除记录',
+              adjustments: recentAdjustmentsDesc,
+              masked: masked,
+              onAdd: () => _openAddAdjustmentSheet(
+                todayKey: todayKey,
+                initialDateKey: recentComparison.latestDateKey ?? todayKey,
+              ),
+              onDelete: _deleteAdjustment,
             ),
             const SizedBox(height: 16),
           ],
@@ -256,6 +277,22 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
       }
     }
 
+    final currentCycle = currentCycleKey == null
+        ? null
+        : cycles.cast<PayCycleRow?>().firstWhere(
+              (c) => c!.cycleKey == currentCycleKey,
+              orElse: () => null,
+            );
+    final recentComparison =
+        ref.read(valuationEngineProvider).computeRecentComparison(
+              accounts: accounts,
+              snapshots: snapshots,
+              todayKey: todayKey,
+              liquidOnly: true,
+              periodStartDate: currentCycle?.startDate,
+              adjustments: adjustments,
+            );
+
     if (foundCycle == null) {
       if (_syncingCycles && resolveError == null) {
         return const Center(child: CircularProgressIndicator());
@@ -266,9 +303,13 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
         padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
         children: [
           if (!recentComparison.isEmpty) ...[
-            _RecentBalanceChangesCard(
+            _QuickSpendingOverviewCard(
               comparison: recentComparison,
               masked: masked,
+              onAddExclusion: () => _openAddAdjustmentSheet(
+                todayKey: todayKey,
+                initialDateKey: recentComparison.latestDateKey ?? todayKey,
+              ),
             ),
             const SizedBox(height: 16),
           ],
@@ -279,6 +320,7 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
         ],
       );
     }
+
     final activeCycle = foundCycle;
     final hasCurrent = currentCycleKey != null &&
         cycles.any((c) => c.cycleKey == currentCycleKey);
@@ -290,9 +332,10 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
       snapshots: snapshots,
       adjustments: adjustments,
     );
-    final cycleAdjustments = adjustments
-        .where((a) => a.cycleKey == activeCycle.cycleKey)
-        .toList(growable: false);
+    final cycleAdjustments =
+        PaydayExpenseService.adjustmentsInCycle(adjustments, activeCycle)
+            .reversed
+            .toList(growable: false);
     final recentReports = service.evaluateRecentCycles(
       cycles: cycles,
       todayKey: todayKey,
@@ -310,18 +353,13 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
                   !DateKey.isAfter(c.startDate, todayKey),
             ));
 
+    final defaultAddDate = _defaultDateForCycle(activeCycle, todayKey);
+
     return ListView(
       key: const Key('payday_expense_list'),
       controller: _scrollController,
       padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
       children: [
-        if (!recentComparison.isEmpty) ...[
-          _RecentBalanceChangesCard(
-            comparison: recentComparison,
-            masked: masked,
-          ),
-          const SizedBox(height: 16),
-        ],
         if (resolveError != null && !hasCurrent) ...[
           _CycleSyncErrorCard(
             error: resolveError,
@@ -332,6 +370,8 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
         ],
         _CycleNavigator(
           cycle: activeCycle,
+          isInProgress: report.isInProgress,
+          remainingDays: report.remainingDays,
           canGoNext: canGoNext,
           onPrev: () => _switchToPreviousCycle(
             activeCycle.cycleKey,
@@ -353,51 +393,27 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
         const SizedBox(height: 12),
         _SpendingHeroCard(
           report: report,
+          todayKey: todayKey,
           masked: masked,
-        ),
-        if (config.defaultSalaryCents != null &&
-            config.defaultSalaryCents! > 0 &&
-            !report.hasConfirmedSalary) ...[
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            key: const Key('confirm_salary_button'),
-            onPressed: _mutatingAdjustment
-                ? null
-                : () => _confirmDefaultSalary(
-                      cycleKey: report.cycleKey,
-                      salaryCents: config.defaultSalaryCents!,
-                    ),
-            icon: const Icon(Icons.check_circle_outline_rounded),
-            label: Text(
-              '一键确认本月工资 '
-              '${masked ? AmountText.maskedPlaceholder : MoneyParser.formatCents(config.defaultSalaryCents!)}',
-            ),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
+          sinceLastRecord:
+              report.isInProgress ? recentComparison.sinceLastRecord : null,
+          onQuickAddExclusion: () => _openAddAdjustmentSheet(
+            todayKey: todayKey,
+            initialDateKey: report.endRefDate ?? defaultAddDate,
+            initialType: AdjustmentType.salary,
           ),
-        ],
+        ),
         const SizedBox(height: 16),
         _CycleAdjustmentsCard(
+          title: '排除记录',
           adjustments: cycleAdjustments,
+          report: report,
           masked: masked,
-          onAdd: () => _openAddAdjustmentSheet(report.cycleKey),
-          onDelete: (id) async {
-            if (_mutatingAdjustment) return;
-            setState(() => _mutatingAdjustment = true);
-            try {
-              await ref.read(payCycleRepositoryProvider).deleteAdjustment(id);
-            } on Object catch (error) {
-              _showErrorSnack('删除记录失败：$error');
-            } finally {
-              if (mounted) {
-                setState(() => _mutatingAdjustment = false);
-              }
-            }
-          },
+          onAdd: () => _openAddAdjustmentSheet(
+            todayKey: todayKey,
+            initialDateKey: defaultAddDate,
+          ),
+          onDelete: _deleteAdjustment,
         ),
         const SizedBox(height: 16),
         _CycleComparisonChartCard(
@@ -407,6 +423,15 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
         ),
       ],
     );
+  }
+
+  static String _defaultDateForCycle(PayCycleRow cycle, String todayKey) {
+    final maxAllowed =
+        DateKey.isAfter(cycle.endDate, todayKey) ? todayKey : cycle.endDate;
+    if (DateKey.isAfter(cycle.startDate, maxAllowed)) {
+      return cycle.startDate;
+    }
+    return maxAllowed;
   }
 
   Future<void> _switchToPreviousCycle(
@@ -462,21 +487,33 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
     }
   }
 
-  Future<void> _confirmDefaultSalary({
-    required String cycleKey,
-    required int salaryCents,
+  Future<void> _openAddAdjustmentSheet({
+    required String todayKey,
+    required String initialDateKey,
+    AdjustmentType initialType = AdjustmentType.otherInflow,
   }) async {
     if (_mutatingAdjustment) return;
+    final masked = ref.read(amountMaskedProvider);
+    final result = await _AdjustmentSheet.show(
+      context,
+      todayKey: todayKey,
+      initialDateKey: initialDateKey,
+      initialType: initialType,
+      masked: masked,
+    );
+    if (result == null || !mounted) return;
     setState(() => _mutatingAdjustment = true);
     try {
       await ref.read(payCycleRepositoryProvider).addAdjustment(
-            cycleKey: cycleKey,
-            type: AdjustmentType.salary,
-            amountCents: salaryCents,
-            label: '本月工资',
+            cycleKey: null,
+            recordDate: result.recordDate,
+            type: result.type,
+            amountCents: result.amountCents,
+            label: result.label,
+            now: effectiveNowForDateKey(todayKey),
           );
     } on Object catch (error) {
-      _showErrorSnack('确认工资失败：$error');
+      _showErrorSnack('添加记录失败：$error');
     } finally {
       if (mounted) {
         setState(() => _mutatingAdjustment = false);
@@ -484,20 +521,13 @@ class _PaydayExpenseTabState extends ConsumerState<PaydayExpenseTab> {
     }
   }
 
-  Future<void> _openAddAdjustmentSheet(String cycleKey) async {
+  Future<void> _deleteAdjustment(String id) async {
     if (_mutatingAdjustment) return;
-    final result = await _AdjustmentSheet.show(context);
-    if (result == null || !mounted) return;
     setState(() => _mutatingAdjustment = true);
     try {
-      await ref.read(payCycleRepositoryProvider).addAdjustment(
-            cycleKey: cycleKey,
-            type: result.type,
-            amountCents: result.amountCents,
-            label: result.label,
-          );
+      await ref.read(payCycleRepositoryProvider).deleteAdjustment(id);
     } on Object catch (error) {
-      _showErrorSnack('添加记录失败：$error');
+      _showErrorSnack('删除记录失败：$error');
     } finally {
       if (mounted) {
         setState(() => _mutatingAdjustment = false);
@@ -541,8 +571,6 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
   late int _paydayDay;
   late bool _isLastDay;
   late bool _shiftWeekend;
-  late final TextEditingController _salaryController;
-  String? _salaryError;
   bool _saving = false;
 
   @override
@@ -551,39 +579,10 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
     _paydayDay = widget.initialConfig.paydayDay ?? 15;
     _isLastDay = widget.initialConfig.isLastDay;
     _shiftWeekend = widget.initialConfig.shiftWeekendToFriday;
-    final salary = widget.initialConfig.defaultSalaryCents;
-    _salaryController = TextEditingController(
-      text: salary != null && salary > 0 ? _formatEditableSalary(salary) : '',
-    );
-  }
-
-  static String _formatEditableSalary(int cents) {
-    final yuan = cents ~/ 100;
-    final fen = cents.remainder(100).abs().toString().padLeft(2, '0');
-    return '$yuan.$fen';
-  }
-
-  @override
-  void dispose() {
-    _salaryController.dispose();
-    super.dispose();
   }
 
   Future<void> _submit() async {
-    final rawSalary = _salaryController.text.trim();
-    int? salaryCents;
-    if (rawSalary.isNotEmpty) {
-      salaryCents = MoneyParser.tryParseToCents(rawSalary);
-      if (salaryCents == null || salaryCents <= 0) {
-        setState(() => _salaryError = '请输入有效的正数金额，或留空');
-        return;
-      }
-    }
-
-    setState(() {
-      _salaryError = null;
-      _saving = true;
-    });
+    setState(() => _saving = true);
     try {
       await widget.onEnable(
         PaydayConfig(
@@ -591,7 +590,7 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
           paydayDay: _isLastDay ? null : _paydayDay,
           isLastDay: _isLastDay,
           shiftWeekendToFriday: _shiftWeekend,
-          defaultSalaryCents: salaryCents,
+          defaultSalaryCents: null,
         ),
       );
     } finally {
@@ -620,82 +619,67 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text('设置发薪日周期', style: theme.textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(
-            '无需逐笔记账，根据「已确认收入 - 流动净资产净增 = 推算支出」自动估算每个发薪周期的真实消费。',
-            style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
-          ),
-          const SizedBox(height: 18),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('月末最后一天发薪'),
-            subtitle: const Text('开启后自动按每月最后一天划分周期'),
-            value: _isLastDay,
-            onChanged: (v) => setState(() => _isLastDay = v),
-          ),
-          if (!_isLastDay) ...[
             const SizedBox(height: 8),
-            DropdownButtonFormField<int>(
-              key: const Key('payday_day_dropdown'),
-              initialValue: _paydayDay,
-              decoration: InputDecoration(
-                labelText: '固定发薪日',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+            Text(
+              '按发薪日切分统计周期（如 17 日至次月 16 日）。工资、转账、退款或理财划转均按实际到账日期登记排除，绝不提前预判下期工资。',
+              style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
+            ),
+            const SizedBox(height: 18),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('月末最后一天发薪'),
+              subtitle: const Text('开启后自动按每月最后一天划分周期'),
+              value: _isLastDay,
+              onChanged: (v) => setState(() => _isLastDay = v),
+            ),
+            if (!_isLastDay) ...[
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: const Key('payday_day_dropdown'),
+                initialValue: _paydayDay,
+                decoration: InputDecoration(
+                  labelText: '固定发薪日',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                items: [
+                  for (var d = 1; d <= 28; d++)
+                    DropdownMenuItem<int>(
+                      value: d,
+                      child: Text('每月 $d 日'),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _paydayDay = v);
+                },
+              ),
+            ],
+            const SizedBox(height: 8),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('遇周末提前至周五'),
+              subtitle: const Text('发薪日逢周六/周日时自动提前至周五'),
+              value: _shiftWeekend,
+              onChanged: (v) => setState(() => _shiftWeekend = v),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: _saving ? null : _submit,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
                 ),
               ),
-              items: [
-                for (var d = 1; d <= 28; d++)
-                  DropdownMenuItem<int>(
-                    value: d,
-                    child: Text('每月 $d 日'),
-                  ),
-              ],
-              onChanged: (v) {
-                if (v != null) setState(() => _paydayDay = v);
-              },
+              child: _saving
+                  ? const SizedBox(
+                      height: 18,
+                      width: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('启用发薪周期推算'),
             ),
-          ],
-          const SizedBox(height: 8),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('遇周末提前至周五'),
-            subtitle: const Text('发薪日逢周六/周日时自动提前至周五'),
-            value: _shiftWeekend,
-            onChanged: (v) => setState(() => _shiftWeekend = v),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const Key('default_salary_field'),
-            controller: _salaryController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              labelText: '默认月薪（选填）',
-              hintText: '例如 15000，开启后可一键确认本月工资',
-              prefixText: '¥ ',
-              errorText: _salaryError,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _saving ? null : _submit,
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-            child: _saving
-                ? const SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('启用发薪周期推算'),
-          ),
           ],
         ),
       ),
@@ -706,6 +690,8 @@ class _PaydayOnboardingCardState extends State<_PaydayOnboardingCard> {
 class _CycleNavigator extends StatelessWidget {
   const _CycleNavigator({
     required this.cycle,
+    required this.isInProgress,
+    required this.remainingDays,
     required this.canGoNext,
     required this.onPrev,
     required this.onNext,
@@ -713,6 +699,8 @@ class _CycleNavigator extends StatelessWidget {
   });
 
   final PayCycleRow cycle;
+  final bool isInProgress;
+  final int remainingDays;
   final bool canGoNext;
   final VoidCallback onPrev;
   final VoidCallback? onNext;
@@ -727,9 +715,11 @@ class _CycleNavigator extends StatelessWidget {
     final semantic = SemanticColors.of(context);
     final rangeLabel =
         '${_shortDotDate(cycle.startDate)} – ${_shortDotDate(cycle.endDate)}';
+    final statusLabel =
+        isInProgress ? '进行中 · 距下期还有 $remainingDays 天' : '已结束';
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
         color: semantic.cardBackground,
         borderRadius: BorderRadius.circular(16),
@@ -749,19 +739,38 @@ class _CycleNavigator extends StatelessWidget {
               onTap: onEditStartDate,
               borderRadius: BorderRadius.circular(10),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      rangeLabel,
-                      style: theme.textTheme.titleMedium,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            rangeLabel,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 16,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Icon(
-                      Icons.edit_outlined,
-                      size: 16,
-                      color: theme.colorScheme.onSurfaceVariant,
+                    const SizedBox(height: 2),
+                    Text(
+                      statusLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: isInProgress
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
@@ -783,19 +792,36 @@ class _CycleNavigator extends StatelessWidget {
 class _SpendingHeroCard extends StatelessWidget {
   const _SpendingHeroCard({
     required this.report,
+    required this.todayKey,
     required this.masked,
+    required this.sinceLastRecord,
+    required this.onQuickAddExclusion,
   });
 
   final PayCycleReport report;
+  final String todayKey;
   final bool masked;
+  final BalanceComparisonPeriod? sinceLastRecord;
+  final VoidCallback onQuickAddExclusion;
+
+  static String _shortMd(String dateKey) => dateKey.substring(5);
+
+  static String _formatShortRange(String startKey, String endKey) {
+    final sameYear = startKey.substring(0, 4) == endKey.substring(0, 4);
+    final startLabel = sameYear ? startKey.substring(5) : startKey.substring(2);
+    final endLabel = sameYear ? endKey.substring(5) : endKey.substring(2);
+    return '$startLabel → $endLabel';
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
-    final savingsText = report.savingsRate == null
-        ? '储蓄率 --'
-        : '储蓄率 ${(report.savingsRate! * 100).toStringAsFixed(1)}%';
+    final headlineTitle = report.isInProgress ? '本期真实支出' : '本期推算支出';
+    final showSavingsBadge =
+        report.dataStatus == PayCycleDataStatus.ready &&
+            report.hasConfirmedSalary &&
+            report.savingsRate != null;
 
     return Container(
       key: const Key('payday_spending_hero_card'),
@@ -810,151 +836,299 @@ class _SpendingHeroCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text('本期推算支出', style: theme.textTheme.labelMedium),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(12),
-                ),
+              Expanded(
                 child: Text(
-                  savingsText,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  headlineTitle,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium,
                 ),
               ),
+              const SizedBox(width: 8),
+              if (showSavingsBadge)
+                Container(
+                  key: const Key('savings_rate_badge'),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '储蓄率 ${(report.savingsRate! * 100).toStringAsFixed(1)}%',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else
+                Text(
+                  '流动资金 − 负债',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 6),
-          AmountText(
-            report.estimatedSpendingCents,
-            masked: masked,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              fontSize: 30,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.6,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text('日均支出 ', style: theme.textTheme.bodySmall),
-              AmountText(
-                report.dailyAverageCents,
-                masked: masked,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+          if (report.dataStatus == PayCycleDataStatus.noSnapshot) ...[
+            Text(
+              '--',
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontSize: 30,
+                fontWeight: FontWeight.w700,
+                color: theme.colorScheme.onSurfaceVariant,
               ),
-              if (report.isManualOverride) ...[
-                const SizedBox(width: 10),
-                Text(
-                  '已校准起始日',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          if (report.isFirstCycleFallback) ...[
+            ),
             const SizedBox(height: 12),
-            Container(
-              key: const Key('first_cycle_fallback_banner'),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    size: 18,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '首期以首个快照日 ${report.startRefDate} 为基准',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ],
+            _InlineBanner(
+              bannerKey: const Key('cycle_empty_state_banner'),
+              color: theme.colorScheme.primary,
+              text: '本周期尚未更新流动账户余额，更新一次余额后即可推算真实支出',
+            ),
+          ] else if (report.dataStatus == PayCycleDataStatus.baselineOnly) ...[
+            Text(
+              '--',
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontSize: 30,
+                fontWeight: FontWeight.w700,
+                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          ],
-          if (report.hasNegativeSpendingWarning) ...[
-            const SizedBox(height: 12),
-            Container(
-              key: const Key('negative_spending_banner'),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: semantic.negative.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    size: 18,
-                    color: semantic.negative,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '本期推算支出为负值，可能尚有工资、其他收入或赎回未确认',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: theme.scaffoldBackgroundColor,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  '已确认收入 - 流动净资产净增 = 推算支出',
-                  style: theme.textTheme.bodySmall?.copyWith(
+                  '初始基准 (${_shortMd(report.startRefDate!)})',
+                  style: theme.textTheme.bodySmall,
+                ),
+                AmountText(
+                  report.startLiquidNetCents,
+                  masked: masked,
+                  style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 10),
-                _FormulaRow(
-                  label: '已确认收入',
-                  cents: report.netExternalInflowCents,
-                  masked: masked,
-                ),
-                const SizedBox(height: 6),
-                _FormulaRow(
-                  label: '流动净资产净增',
-                  cents: report.liquidNetDeltaCents,
-                  masked: masked,
-                  showPlusSign: true,
-                ),
-                Divider(height: 16, color: semantic.cardBorder),
-                _FormulaRow(
-                  label: '推算支出',
-                  cents: report.estimatedSpendingCents,
-                  masked: masked,
-                  emphasize: true,
-                ),
               ],
+            ),
+            const SizedBox(height: 12),
+            _InlineBanner(
+              bannerKey: const Key('cycle_baseline_only_banner'),
+              color: theme.colorScheme.primary,
+              text: '已于 ${report.startRefDate} 建立首个余额基准，下次更新余额后即可推算真实支出',
+            ),
+          ] else ...[
+            AmountText(
+              report.estimatedSpendingCents,
+              masked: masked,
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontSize: 30,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.6,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('日均支出 ', style: theme.textTheme.bodySmall),
+                    AmountText(
+                      report.dailyAverageCents,
+                      masked: masked,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  report.isInProgress && report.endRefDate != todayKey
+                      ? '${report.elapsedDays}天 · 截至 ${_shortMd(report.endRefDate!)}'
+                      : '${report.elapsedDays}天',
+                  style: theme.textTheme.bodySmall,
+                ),
+                if (report.isManualOverride)
+                  Text(
+                    '已校准起始日',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+              ],
+            ),
+            if (report.isFirstCycleFallback) ...[
+              const SizedBox(height: 12),
+              _InlineBanner(
+                bannerKey: const Key('first_cycle_fallback_banner'),
+                color: theme.colorScheme.primary,
+                text: '首期以首个记账日 ${report.startRefDate} 为期初基准',
+              ),
+            ],
+            if (report.hasNegativeSpendingWarning) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('negative_spending_banner'),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                decoration: BoxDecoration(
+                  color: semantic.negative.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            size: 18,
+                            color: semantic.negative,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '期间流动余额净增，可能有未排除的工资、转账或赎回',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        key: const Key('quick_add_exclusion_button'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 32),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: onQuickAddExclusion,
+                        child: const Text('去补登排除'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.scaffoldBackgroundColor,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '期初余额 + 排除入账 − ${report.isInProgress ? '当前' : '期末'}余额 = 真实支出',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _FormulaRow(
+                    label: report.isStartCarriedForward
+                        ? '期初余额 · 沿用 ${_shortMd(report.carriedFromDate!)}'
+                        : '期初余额 · ${_shortMd(report.startRefDate!)}',
+                    cents: report.startLiquidNetCents,
+                    masked: masked,
+                  ),
+                  const SizedBox(height: 6),
+                  _FormulaRow(
+                    label: '排除入账',
+                    cents: report.netExcludedInflowCents,
+                    masked: masked,
+                    showPlusSign: true,
+                  ),
+                  const SizedBox(height: 6),
+                  _FormulaRow(
+                    label:
+                        '${report.isInProgress ? '当前' : '期末'}余额 · ${_shortMd(report.endRefDate!)}',
+                    cents: report.endLiquidNetCents,
+                    masked: masked,
+                  ),
+                  Divider(height: 16, color: semantic.cardBorder),
+                  _FormulaRow(
+                    label: '真实支出',
+                    cents: report.estimatedSpendingCents,
+                    masked: masked,
+                    emphasize: true,
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (sinceLastRecord != null) ...[
+            const SizedBox(height: 14),
+            Divider(height: 1, thickness: 1, color: semantic.cardBorder),
+            const SizedBox(height: 12),
+            _BalanceComparisonRow(
+              rowKey: const Key('recent_change_since_last'),
+              title: '距上次记账',
+              subtitle: sinceLastRecord!.hasAdjustments
+                  ? '${_formatShortRange(sinceLastRecord!.startRefDate, sinceLastRecord!.endRefDate)} · ${sinceLastRecord!.elapsedDays}天 · 已含排除项'
+                  : '${_formatShortRange(sinceLastRecord!.startRefDate, sinceLastRecord!.endRefDate)} · ${sinceLastRecord!.elapsedDays}天',
+              period: sinceLastRecord!,
+              masked: masked,
+              theme: theme,
+              semantic: semantic,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineBanner extends StatelessWidget {
+  const _InlineBanner({
+    required this.bannerKey,
+    required this.color,
+    required this.text,
+  });
+
+  final Key bannerKey;
+  final Color color;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      key: bannerKey,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.info_outline_rounded,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurface,
+              ),
             ),
           ),
         ],
@@ -983,13 +1157,18 @@ class _FormulaRow extends StatelessWidget {
     final theme = Theme.of(context);
     return Row(
       children: [
-        Text(
-          label,
-          style: emphasize
-              ? theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)
-              : theme.textTheme.bodySmall,
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: emphasize
+                ? theme.textTheme.bodyMedium
+                    ?.copyWith(fontWeight: FontWeight.w600)
+                : theme.textTheme.bodySmall,
+          ),
         ),
-        const Spacer(),
+        const SizedBox(width: 8),
         AmountText(
           cents,
           masked: masked,
@@ -1008,23 +1187,41 @@ class _FormulaRow extends StatelessWidget {
   }
 }
 
-class _CycleAdjustmentsCard extends StatelessWidget {
+class _CycleAdjustmentsCard extends StatefulWidget {
   const _CycleAdjustmentsCard({
+    required this.title,
     required this.adjustments,
     required this.masked,
     required this.onAdd,
     required this.onDelete,
+    this.report,
   });
 
+  final String title;
   final List<CycleAdjustmentRow> adjustments;
+  final PayCycleReport? report;
   final bool masked;
   final VoidCallback onAdd;
   final ValueChanged<String> onDelete;
+
+  static const int _collapsedCap = 20;
+
+  @override
+  State<_CycleAdjustmentsCard> createState() => _CycleAdjustmentsCardState();
+}
+
+class _CycleAdjustmentsCardState extends State<_CycleAdjustmentsCard> {
+  bool _expanded = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
+    final adjustments = widget.adjustments;
+    final hasOverflow = adjustments.length > _CycleAdjustmentsCard._collapsedCap;
+    final visibleCount = (!hasOverflow || _expanded)
+        ? adjustments.length
+        : _CycleAdjustmentsCard._collapsedCap;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1040,7 +1237,7 @@ class _CycleAdjustmentsCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  '收支与投资划转记录',
+                  widget.title,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium,
                 ),
@@ -1048,9 +1245,9 @@ class _CycleAdjustmentsCard extends StatelessWidget {
               const SizedBox(width: 8),
               TextButton.icon(
                 key: const Key('add_adjustment_button'),
-                onPressed: onAdd,
+                onPressed: widget.onAdd,
                 icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('补充记录'),
+                label: const Text('登记排除'),
               ),
             ],
           ),
@@ -1060,7 +1257,7 @@ class _CycleAdjustmentsCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Center(
                 child: Text(
-                  '暂无记录，可点击右上角补充工资、奖金或理财划转',
+                  '到账工资、朋友转账、退款或理财划转时，按实际日期登记排除',
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -1068,14 +1265,25 @@ class _CycleAdjustmentsCard extends StatelessWidget {
           else
             Column(
               children: [
-                for (var i = 0; i < adjustments.length; i++) ...[
+                for (var i = 0; i < visibleCount; i++) ...[
                   _AdjustmentRow(
                     row: adjustments[i],
-                    masked: masked,
-                    onDelete: () => onDelete(adjustments[i].id),
+                    statusNote: _statusNoteFor(adjustments[i], widget.report),
+                    masked: widget.masked,
+                    onDelete: () => widget.onDelete(adjustments[i].id),
                   ),
-                  if (i < adjustments.length - 1)
+                  if (i < visibleCount - 1)
                     Divider(height: 14, color: semantic.cardBorder),
+                ],
+                if (hasOverflow) ...[
+                  const SizedBox(height: 6),
+                  TextButton(
+                    key: const Key('toggle_all_adjustments_button'),
+                    onPressed: () => setState(() => _expanded = !_expanded),
+                    child: Text(
+                      _expanded ? '收起' : '展开全部 ${adjustments.length} 条',
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -1083,16 +1291,44 @@ class _CycleAdjustmentsCard extends StatelessWidget {
       ),
     );
   }
+
+  static String? _statusNoteFor(
+    CycleAdjustmentRow row,
+    PayCycleReport? report,
+  ) {
+    if (report == null) return null;
+    if (report.dataStatus == PayCycleDataStatus.noSnapshot) {
+      return '待更新余额生效';
+    }
+    if (report.dataStatus == PayCycleDataStatus.baselineOnly) {
+      if (report.startRefDate != null &&
+          row.recordDate.compareTo(report.startRefDate!) <= 0) {
+        return '含于期初基准';
+      }
+      return '待更新余额生效';
+    }
+    if (report.endRefDate != null &&
+        row.recordDate.compareTo(report.endRefDate!) > 0) {
+      return '待更新余额生效';
+    }
+    if (report.startRefDate != null &&
+        row.recordDate.compareTo(report.startRefDate!) <= 0) {
+      return '含于期初基准';
+    }
+    return null;
+  }
 }
 
 class _AdjustmentRow extends StatelessWidget {
   const _AdjustmentRow({
     required this.row,
+    required this.statusNote,
     required this.masked,
     required this.onDelete,
   });
 
   final CycleAdjustmentRow row;
+  final String? statusNote;
   final bool masked;
   final VoidCallback onDelete;
 
@@ -1103,6 +1339,9 @@ class _AdjustmentRow extends StatelessWidget {
     final type = AdjustmentType.fromStorage(row.type);
     final isOutflowToInvest = type == AdjustmentType.toInvestment;
     final badgeColor = isOutflowToInvest ? semantic.investment : semantic.liquid;
+    final dateShort = row.recordDate.substring(5);
+    final subtitle =
+        statusNote == null ? dateShort : '$dateShort · $statusNote';
 
     return Row(
       children: [
@@ -1123,13 +1362,27 @@ class _AdjustmentRow extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(
-            row.label?.trim().isNotEmpty == true ? row.label! : type.displayName,
-            style: theme.textTheme.bodyMedium,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                row.label?.trim().isNotEmpty == true
+                    ? row.label!
+                    : type.displayName,
+                style: theme.textTheme.bodyMedium,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
           ),
         ),
+        const SizedBox(width: 8),
         AmountText(
           row.amountCents,
           masked: masked,
@@ -1163,13 +1416,19 @@ class _CycleComparisonChartCard extends StatelessWidget {
   final String selectedCycleKey;
   final bool masked;
 
+  static String _shortDotDate(String dateKey) =>
+      dateKey.substring(5).replaceAll('-', '.');
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
 
+    final readyReports = reports
+        .where((r) => r.dataStatus == PayCycleDataStatus.ready)
+        .toList(growable: false);
     final bounds = computeSafeYBounds(
-      [for (final r in reports) r.estimatedSpendingCents / 100.0],
+      [for (final r in readyReports) r.estimatedSpendingCents / 100.0],
       includeZero: true,
     );
     final yInterval = math.max(1.0, (bounds.maxY - bounds.minY) / 4);
@@ -1187,10 +1446,10 @@ class _CycleComparisonChartCard extends StatelessWidget {
         children: [
           Text('近6周期支出对比', style: theme.textTheme.titleMedium),
           const SizedBox(height: 14),
-          if (reports.isEmpty)
+          if (readyReports.isEmpty)
             const SizedBox(
               height: 140,
-              child: Center(child: Text('暂无周期对比数据')),
+              child: Center(child: Text('暂无足够周期对比数据')),
             )
           else
             SizedBox(
@@ -1210,18 +1469,31 @@ class _CycleComparisonChartCard extends StatelessWidget {
                       strokeWidth: 1,
                     ),
                   ),
+                  extraLinesData: bounds.minY < 0
+                      ? ExtraLinesData(
+                          horizontalLines: [
+                            HorizontalLine(
+                              y: 0,
+                              color: theme.colorScheme.onSurfaceVariant
+                                  .withValues(alpha: 0.45),
+                              strokeWidth: 1.2,
+                            ),
+                          ],
+                        )
+                      : null,
                   barTouchData: BarTouchData(
                     enabled: true,
                     touchTooltipData: BarTouchTooltipData(
                       getTooltipColor: (_) => semantic.frostedFill,
                       tooltipBorder: BorderSide(color: semantic.frostedBorder),
                       getTooltipItem: (group, groupIndex, rod, rodIndex) {
-                        final r = reports[groupIndex];
+                        final r = readyReports[groupIndex];
                         final amountStr = masked
                             ? AmountText.maskedPlaceholder
                             : MoneyParser.formatCents(r.estimatedSpendingCents);
+                        final statusSuffix = r.isInProgress ? ' (进行中)' : '';
                         return BarTooltipItem(
-                          '${r.cycleKey}\n$amountStr',
+                          '${_shortDotDate(r.startDate)}–${_shortDotDate(r.endDate)}$statusSuffix\n$amountStr',
                           theme.textTheme.bodySmall!.copyWith(
                             color: theme.colorScheme.onSurface,
                             fontSize: 11,
@@ -1267,19 +1539,19 @@ class _CycleComparisonChartCard extends StatelessWidget {
                         reservedSize: 28,
                         getTitlesWidget: (value, meta) {
                           final idx = value.toInt();
-                          if (idx < 0 || idx >= reports.length) {
+                          if (idx < 0 || idx >= readyReports.length) {
                             return const SizedBox.shrink();
                           }
-                          final monthLabel =
-                              '${reports[idx].cycleKey.substring(5)}月';
+                          final startLabel =
+                              _shortDotDate(readyReports[idx].startDate);
                           return SideTitleWidget(
                             meta: meta,
                             space: 6,
                             child: Text(
-                              monthLabel,
+                              startLabel,
                               style: theme.textTheme.bodySmall?.copyWith(
                                 fontSize: 10,
-                                fontWeight: reports[idx].cycleKey ==
+                                fontWeight: readyReports[idx].cycleKey ==
                                         selectedCycleKey
                                     ? FontWeight.w700
                                     : FontWeight.w400,
@@ -1291,15 +1563,15 @@ class _CycleComparisonChartCard extends StatelessWidget {
                     ),
                   ),
                   barGroups: [
-                    for (var i = 0; i < reports.length; i++)
+                    for (var i = 0; i < readyReports.length; i++)
                       BarChartGroupData(
                         x: i,
                         barRods: [
                           BarChartRodData(
-                            toY: reports[i].estimatedSpendingCents / 100.0,
+                            toY: readyReports[i].estimatedSpendingCents / 100.0,
                             width: 20,
                             borderRadius: BorderRadius.circular(6),
-                            color: reports[i].cycleKey == selectedCycleKey
+                            color: readyReports[i].cycleKey == selectedCycleKey
                                 ? theme.colorScheme.primary
                                 : theme.colorScheme.primary
                                     .withValues(alpha: 0.72),
@@ -1318,25 +1590,48 @@ class _CycleComparisonChartCard extends StatelessWidget {
 
 class _AdjustmentSheetResult {
   const _AdjustmentSheetResult({
+    required this.recordDate,
     required this.type,
     required this.amountCents,
     this.label,
   });
 
+  final String recordDate;
   final AdjustmentType type;
   final int amountCents;
   final String? label;
 }
 
 class _AdjustmentSheet extends StatefulWidget {
-  const _AdjustmentSheet();
+  const _AdjustmentSheet({
+    required this.todayKey,
+    required this.initialDateKey,
+    required this.initialType,
+    required this.masked,
+  });
 
-  static Future<_AdjustmentSheetResult?> show(BuildContext context) {
+  final String todayKey;
+  final String initialDateKey;
+  final AdjustmentType initialType;
+  final bool masked;
+
+  static Future<_AdjustmentSheetResult?> show(
+    BuildContext context, {
+    required String todayKey,
+    required String initialDateKey,
+    AdjustmentType initialType = AdjustmentType.otherInflow,
+    bool masked = false,
+  }) {
     return showModalBottomSheet<_AdjustmentSheetResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const _AdjustmentSheet(),
+      builder: (_) => _AdjustmentSheet(
+        todayKey: todayKey,
+        initialDateKey: initialDateKey,
+        initialType: initialType,
+        masked: masked,
+      ),
     );
   }
 
@@ -1345,16 +1640,49 @@ class _AdjustmentSheet extends StatefulWidget {
 }
 
 class _AdjustmentSheetState extends State<_AdjustmentSheet> {
-  AdjustmentType _type = AdjustmentType.otherInflow;
+  late String _recordDate;
+  late AdjustmentType _type;
   final _amountController = TextEditingController();
   final _labelController = TextEditingController();
   String? _error;
+
+  static String _helperTextFor(AdjustmentType type) {
+    return switch (type) {
+      AdjustmentType.salary => '实际到账工资，按到账日期排除并自动计算储蓄率',
+      AdjustmentType.otherInflow => '朋友转账、退款、报销、奖金等，会从余额增长中排除',
+      AdjustmentType.toInvestment => '流动资金转去买基金/股票等，避免被误算成消费',
+      AdjustmentType.fromInvestment => '卖出基金/股票回流流动资金，避免冲减真实消费',
+    };
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _recordDate = DateKey.isAfter(widget.initialDateKey, widget.todayKey)
+        ? widget.todayKey
+        : widget.initialDateKey;
+    _type = widget.initialType;
+  }
 
   @override
   void dispose() {
     _amountController.dispose();
     _labelController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final last = DateKey.parse(widget.todayKey);
+    final initial = DateKey.parse(_recordDate);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isAfter(last) ? last : initial,
+      firstDate: DateTime(2000, 1, 1),
+      lastDate: last,
+    );
+    if (picked != null && mounted) {
+      setState(() => _recordDate = DateKey.format(picked));
+    }
   }
 
   void _save() {
@@ -1366,6 +1694,7 @@ class _AdjustmentSheetState extends State<_AdjustmentSheet> {
     final label = _labelController.text.trim();
     Navigator.of(context).pop(
       _AdjustmentSheetResult(
+        recordDate: _recordDate,
         type: _type,
         amountCents: cents,
         label: label.isEmpty ? null : label,
@@ -1377,6 +1706,7 @@ class _AdjustmentSheetState extends State<_AdjustmentSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final dateLabel = _recordDate == widget.todayKey ? '今天' : _recordDate;
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -1393,7 +1723,7 @@ class _AdjustmentSheetState extends State<_AdjustmentSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('补充周期记录', style: theme.textTheme.titleLarge),
+              Text('登记非消费排除', style: theme.textTheme.titleLarge),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -1407,9 +1737,26 @@ class _AdjustmentSheetState extends State<_AdjustmentSheet> {
                     ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
+              Text(
+                _helperTextFor(_type),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  key: const Key('adjustment_date_chip'),
+                  avatar: const Icon(Icons.calendar_today_outlined, size: 16),
+                  label: Text('发生日期：$dateLabel'),
+                  onPressed: _pickDate,
+                ),
+              ),
+              const SizedBox(height: 12),
               TextField(
+                key: const Key('adjustment_amount_field'),
                 controller: _amountController,
+                obscureText: widget.masked,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 autofocus: true,
@@ -1424,10 +1771,11 @@ class _AdjustmentSheetState extends State<_AdjustmentSheet> {
               ),
               const SizedBox(height: 12),
               TextField(
+                key: const Key('adjustment_label_field'),
                 controller: _labelController,
                 decoration: InputDecoration(
                   labelText: '备注（选填）',
-                  hintText: '例如：年终奖 / 定投转入',
+                  hintText: '例如：实发工资 / 朋友转账 / 定投转入',
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -1467,21 +1815,18 @@ class _CycleSyncErrorCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final semantic = SemanticColors.of(context);
-    final detail = switch (error) {
-      StateError(:final message) => message,
-      ArgumentError(:final message) when message != null => message.toString(),
-      Object e => e.toString(),
-      null => '当前周期暂不可用，请重试或在「我的 → 发薪日设置」中调整发薪日规则。',
-    };
+    final detail = error == null
+        ? '周期日期可能存在冲突，请点击重试或检查历史周期设置。'
+        : '周期同步异常：$error';
 
     return Container(
       key: const Key('payday_cycle_error_card'),
-      padding: EdgeInsets.all(compact ? 14 : 18),
+      padding: EdgeInsets.all(compact ? 14 : 20),
       decoration: BoxDecoration(
         color: semantic.cardBackground,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: semantic.negative.withValues(alpha: 0.35),
+          color: semantic.negative.withValues(alpha: 0.4),
           width: 1,
         ),
       ),
@@ -1491,15 +1836,17 @@ class _CycleSyncErrorCard extends StatelessWidget {
           Row(
             children: [
               Icon(
-                Icons.warning_amber_rounded,
+                Icons.error_outline_rounded,
                 size: 20,
                 color: semantic.negative,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '无法生成当前发薪周期',
-                  style: theme.textTheme.titleMedium,
+                  '发薪周期同步失败',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: semantic.negative,
+                  ),
                 ),
               ),
             ],
@@ -1509,21 +1856,14 @@ class _CycleSyncErrorCard extends StatelessWidget {
             detail,
             style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
           ),
-          const SizedBox(height: 6),
-          Text(
-            '请前往「我的 → 发薪日设置」检查发薪日规则，或点击重试。',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
           const SizedBox(height: 12),
           Align(
             alignment: Alignment.centerRight,
-            child: OutlinedButton.icon(
+            child: FilledButton.icon(
               key: const Key('retry_cycle_sync_button'),
               onPressed: onRetry,
               icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('重试'),
+              label: const Text('重试同步'),
             ),
           ),
         ],
@@ -1532,14 +1872,16 @@ class _CycleSyncErrorCard extends StatelessWidget {
   }
 }
 
-class _RecentBalanceChangesCard extends StatelessWidget {
-  const _RecentBalanceChangesCard({
+class _QuickSpendingOverviewCard extends StatelessWidget {
+  const _QuickSpendingOverviewCard({
     required this.comparison,
     required this.masked,
+    required this.onAddExclusion,
   });
 
   final RecentBalanceComparison comparison;
   final bool masked;
+  final VoidCallback onAddExclusion;
 
   static String _formatShortRange(String startKey, String endKey) {
     final sameYear = startKey.substring(0, 4) == endKey.substring(0, 4);
@@ -1566,19 +1908,44 @@ class _RecentBalanceChangesCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '账面变化',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '账面变化',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (comparison.isLiquidOnly)
+                Text(
+                  '流动资金 − 负债',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              const SizedBox(width: 4),
+              TextButton(
+                key: const Key('quick_overview_add_exclusion_button'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: onAddExclusion,
+                child: const Text('+ 排除'),
+              ),
+            ],
           ),
           if (sinceLast != null) ...[
             const SizedBox(height: 12),
             _BalanceComparisonRow(
               rowKey: const Key('recent_change_since_last'),
               title: '距上次记账',
-              subtitle:
-                  '${_formatShortRange(sinceLast.startRefDate, sinceLast.endRefDate)} · ${sinceLast.elapsedDays}天',
+              subtitle: sinceLast.hasAdjustments
+                  ? '${_formatShortRange(sinceLast.startRefDate, sinceLast.endRefDate)} · ${sinceLast.elapsedDays}天 · 已含排除项'
+                  : '${_formatShortRange(sinceLast.startRefDate, sinceLast.endRefDate)} · ${sinceLast.elapsedDays}天',
               period: sinceLast,
               masked: masked,
               theme: theme,
@@ -1599,11 +1966,11 @@ class _RecentBalanceChangesCard extends StatelessWidget {
           ],
           if (sinceMonth != null)
             _BalanceComparisonRow(
-              rowKey: const Key('recent_change_since_month_start'),
-              title: '月初至今',
-              subtitle: sinceMonth.isFirstMonthFallback
-                  ? '首月起 · ${sinceMonth.elapsedDays}天'
-                  : '${sinceMonth.elapsedDays}天',
+              rowKey: const Key('recent_change_since_period_start'),
+              title: comparison.isCycleScoped ? '本周期至今' : '本月至今',
+              subtitle: sinceMonth.hasAdjustments
+                  ? '${_formatShortRange(sinceMonth.startRefDate, sinceMonth.endRefDate)} · ${sinceMonth.elapsedDays}天 · 已含排除项'
+                  : '${_formatShortRange(sinceMonth.startRefDate, sinceMonth.endRefDate)} · ${sinceMonth.elapsedDays}天',
               period: sinceMonth,
               masked: masked,
               theme: theme,
@@ -1665,7 +2032,7 @@ class _BalanceComparisonRow extends StatelessWidget {
               Text(
                 subtitle,
                 style: theme.textTheme.bodySmall,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
             ],

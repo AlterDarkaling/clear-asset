@@ -204,6 +204,7 @@ final allCycleAdjustmentsProvider =
   final db = ref.watch(databaseProvider);
   return (db.select(db.cycleAdjustments)
         ..orderBy([
+          (t) => OrderingTerm.asc(t.recordDate),
           (t) => OrderingTerm.asc(t.createdAt),
           (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
         ]))

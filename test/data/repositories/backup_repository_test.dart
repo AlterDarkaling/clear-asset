@@ -105,16 +105,17 @@ void main() {
     );
     await payCycleRepo.addAdjustment(
       cycleKey: '2026-12',
+      recordDate: '2026-12-03',
       type: AdjustmentType.salary,
       amountCents: 2000000,
       label: '12月工资',
       now: DateTime(2026, 12, 3, 10, 0),
     );
     await payCycleRepo.addAdjustment(
-      cycleKey: '2026-12',
+      recordDate: '2026-12-04',
       type: AdjustmentType.toInvestment,
       amountCents: 500000,
-      now: DateTime(2026, 12, 3, 10, 30),
+      now: DateTime(2026, 12, 4, 10, 30),
     );
 
     await settingsRepo.updatePreferences(
@@ -273,6 +274,7 @@ void main() {
         );
         await payCycleRepo.addAdjustment(
           cycleKey: '2026-11',
+          recordDate: '2026-11-15',
           type: AdjustmentType.otherInflow,
           amountCents: 10000,
           now: DateTime(2026, 11, 15, 9, 0),
@@ -655,6 +657,18 @@ void main() {
                 )
               ''');
               rawDb.execute('''
+                CREATE TABLE pay_cycles (
+                  cycle_key TEXT NOT NULL PRIMARY KEY,
+                  start_date TEXT NOT NULL,
+                  end_date TEXT NOT NULL,
+                  is_manual_override INTEGER NOT NULL DEFAULT 0
+                )
+              ''');
+              rawDb.execute('''
+                INSERT INTO pay_cycles (cycle_key, start_date, end_date, is_manual_override)
+                VALUES ('2026-11', '2026-11-17', '2026-12-16', 0)
+              ''');
+              rawDb.execute('''
                 CREATE TABLE cycle_adjustments (
                   id TEXT NOT NULL PRIMARY KEY,
                   cycle_key TEXT NOT NULL,
@@ -662,6 +676,13 @@ void main() {
                   amount_cents INTEGER NOT NULL,
                   label TEXT,
                   created_at TEXT NOT NULL
+                )
+              ''');
+              rawDb.execute('''
+                INSERT INTO cycle_adjustments (
+                  id, cycle_key, type, amount_cents, label, created_at
+                ) VALUES (
+                  'legacy_adj', '2026-11', 'salary', 1000000, '旧版工资', '2026-11-20T09:00:00Z'
                 )
               ''');
               rawDb.execute('PRAGMA user_version = 1');
@@ -673,9 +694,244 @@ void main() {
           expect(rows, hasLength(1));
           expect(rows.single.name, '历史招商卡');
           expect(rows.single.includeInTotal, isTrue);
+
+          final adjs = await PayCycleRepository(v1Db).getAllAdjustments();
+          expect(adjs, hasLength(1));
+          expect(adjs.single.recordDate, '2026-11-17');
+          expect(adjs.single.amountCents, 1000000);
         } finally {
           await v1Db.close();
         }
+      },
+    );
+
+    test(
+      'AppDatabase upgrades v3 -> v4 rebuilding cycle_adjustments, handling orphan & malformed created_at fallbacks, and creating date index',
+      () async {
+        final v3Db = AppDatabase(
+          NativeDatabase.memory(
+            setup: (rawDb) {
+              rawDb.execute('''
+                CREATE TABLE accounts (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  category TEXT NOT NULL,
+                  icon_key TEXT NOT NULL,
+                  accent_color INTEGER NOT NULL,
+                  sort_order INTEGER NOT NULL DEFAULT 0,
+                  include_in_total INTEGER NOT NULL DEFAULT 1,
+                  is_archived INTEGER NOT NULL DEFAULT 0,
+                  archived_at TEXT,
+                  created_at TEXT NOT NULL
+                )
+              ''');
+              rawDb.execute('''
+                CREATE TABLE balance_snapshots (
+                  account_id TEXT NOT NULL,
+                  record_date TEXT NOT NULL,
+                  balance_cents INTEGER NOT NULL,
+                  updated_at TEXT NOT NULL,
+                  PRIMARY KEY (account_id, record_date)
+                )
+              ''');
+              rawDb.execute('''
+                CREATE TABLE balance_edit_logs (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  account_id TEXT NOT NULL,
+                  record_date TEXT NOT NULL,
+                  previous_cents INTEGER NOT NULL,
+                  new_cents INTEGER NOT NULL,
+                  edited_at TEXT NOT NULL,
+                  note TEXT
+                )
+              ''');
+              rawDb.execute('''
+                CREATE TABLE pay_cycles (
+                  cycle_key TEXT NOT NULL PRIMARY KEY,
+                  start_date TEXT NOT NULL,
+                  end_date TEXT NOT NULL,
+                  is_manual_override INTEGER NOT NULL DEFAULT 0
+                )
+              ''');
+              rawDb.execute('''
+                INSERT INTO pay_cycles (cycle_key, start_date, end_date, is_manual_override)
+                VALUES ('2026-11', '2026-11-17', '2026-12-16', 0)
+              ''');
+              rawDb.execute('''
+                CREATE TABLE cycle_adjustments (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  cycle_key TEXT NOT NULL REFERENCES pay_cycles (cycle_key) ON DELETE CASCADE,
+                  type TEXT NOT NULL,
+                  amount_cents INTEGER NOT NULL,
+                  label TEXT,
+                  created_at TEXT NOT NULL
+                )
+              ''');
+              rawDb.execute(
+                'CREATE INDEX idx_cycle_adjustments_cycle_created ON cycle_adjustments (cycle_key, created_at)',
+              );
+              rawDb.execute('''
+                INSERT INTO cycle_adjustments (
+                  id, cycle_key, type, amount_cents, label, created_at
+                ) VALUES
+                  ('adj_linked', '2026-11', 'salary', 1000000, '工资', '2026-11-20T09:00:00Z'),
+                  ('adj_orphan', '2026-09', 'other_inflow', 50000, '孤儿周期', '2026-09-18T10:00:00Z'),
+                  ('adj_bad_ts', '2026-08', 'other_inflow', 10000, '坏时间', 'bad')
+              ''');
+              rawDb.execute('''
+                CREATE TABLE app_settings (
+                  key TEXT NOT NULL PRIMARY KEY,
+                  value TEXT NOT NULL
+                )
+              ''');
+              rawDb.execute('PRAGMA user_version = 3');
+            },
+          ),
+        );
+        try {
+          final repo = PayCycleRepository(v3Db);
+          final adjs = await repo.getAllAdjustments();
+          final byId = {for (final a in adjs) a.id: a};
+          expect(byId['adj_linked']!.recordDate, '2026-11-17');
+          expect(byId['adj_orphan']!.recordDate, '2026-09-18');
+          expect(byId['adj_bad_ts']!.recordDate, '2000-01-01');
+
+          // Standalone null cycleKey insert succeeds after v4 table rebuild.
+          final newId = await repo.addAdjustment(
+            cycleKey: null,
+            recordDate: '2026-12-17',
+            type: AdjustmentType.salary,
+            amountCents: 1200000,
+          );
+          expect(newId, isNotEmpty);
+
+          // New index exists.
+          final indexes = await v3Db
+              .customSelect(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cycle_adjustments'",
+              )
+              .get();
+          expect(
+            indexes.map((r) => r.read<String>('name')),
+            contains('idx_cycle_adjustments_date_created'),
+          );
+        } finally {
+          await v3Db.close();
+        }
+      },
+    );
+
+    test(
+      'backup restore handles legacy adjustments missing recordDate, standalone null cycleKey, and rejects missing/malformed/future recordDate',
+      () async {
+        final basePayload = <String, dynamic>{
+          'schemaVersion': BackupRepository.currentSchemaVersion,
+          'exportedAt': '2026-12-12T10:00:00.000000Z',
+          'accounts': const <Map<String, dynamic>>[],
+          'balanceSnapshots': const <Map<String, dynamic>>[],
+          'balanceEditLogs': const <Map<String, dynamic>>[],
+          'payCycles': [
+            {
+              'cycleKey': '2026-11',
+              'startDate': '2026-11-17',
+              'endDate': '2026-12-16',
+              'isManualOverride': false,
+            },
+          ],
+          'cycleAdjustments': [
+            // Legacy v1-v3 item without recordDate -> backfills 2026-11-17
+            {
+              'id': 'legacy-1',
+              'cycleKey': '2026-11',
+              'type': 'salary',
+              'amountCents': 1000000,
+              'label': '旧版工资',
+              'createdAt': '2026-11-18T08:00:00.000000Z',
+            },
+            // Standalone v4 item with cycleKey: null + recordDate
+            {
+              'id': 'v4-standalone',
+              'cycleKey': null,
+              'recordDate': '2026-12-10',
+              'type': 'other_inflow',
+              'amountCents': 50000,
+              'label': '报销',
+              'createdAt': '2026-12-10T08:00:00.000000Z',
+            },
+          ],
+          'appSettings': const <Map<String, dynamic>>[],
+        };
+
+        await backupRepo.restoreFromJson(
+          jsonEncode(basePayload),
+          todayKey: '2026-12-12',
+        );
+        final restored = await PayCycleRepository(db).getAllAdjustments();
+        expect(restored, hasLength(2));
+        expect(restored[0].id, 'legacy-1');
+        expect(restored[0].recordDate, '2026-11-17');
+        expect(restored[1].id, 'v4-standalone');
+        expect(restored[1].cycleKey, isNull);
+        expect(restored[1].recordDate, '2026-12-10');
+
+        // Missing both cycleKey and recordDate -> rejected.
+        final missingBoth = Map<String, dynamic>.from(basePayload)
+          ..['cycleAdjustments'] = [
+            {
+              'id': 'bad-missing',
+              'cycleKey': null,
+              'type': 'salary',
+              'amountCents': 1000,
+              'createdAt': '2026-12-10T08:00:00.000000Z',
+            },
+          ];
+        await expectLater(
+          backupRepo.restoreFromJson(
+            jsonEncode(missingBoth),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+
+        // Malformed recordDate -> rejected.
+        final malformedDate = Map<String, dynamic>.from(basePayload)
+          ..['cycleAdjustments'] = [
+            {
+              'id': 'bad-date',
+              'cycleKey': null,
+              'recordDate': '2026-13-40',
+              'type': 'salary',
+              'amountCents': 1000,
+              'createdAt': '2026-12-10T08:00:00.000000Z',
+            },
+          ];
+        await expectLater(
+          backupRepo.restoreFromJson(
+            jsonEncode(malformedDate),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
+
+        // Future recordDate > todayKey -> rejected.
+        final futureDate = Map<String, dynamic>.from(basePayload)
+          ..['cycleAdjustments'] = [
+            {
+              'id': 'future-date',
+              'cycleKey': null,
+              'recordDate': '2026-12-30',
+              'type': 'salary',
+              'amountCents': 1000,
+              'createdAt': '2026-12-10T08:00:00.000000Z',
+            },
+          ];
+        await expectLater(
+          backupRepo.restoreFromJson(
+            jsonEncode(futureDate),
+            todayKey: '2026-12-12',
+          ),
+          throwsA(isA<BackupValidationException>()),
+        );
       },
     );
 

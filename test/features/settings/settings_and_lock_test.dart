@@ -453,7 +453,7 @@ void main() {
       var prefs = await tester.runAsync(settingsRepo.getPreferences);
       expect(prefs?.biometricLockEnabled, isFalse);
 
-      // Open Payday settings sheet and save payday on 15th
+      // Open Payday settings sheet and save payday on 15th (no legacy default salary field)
       await scrollAndTap(
         tester,
         find.byKey(const Key('payday_settings_tile')),
@@ -461,16 +461,14 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('settings_payday_enabled_switch')));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const Key('settings_payday_salary_field')),
-        '12000',
-      );
+      expect(find.byKey(const Key('settings_payday_salary_field')), findsNothing);
       await tester.tap(find.byKey(const Key('settings_payday_save_button')));
       await tester.pumpAndSettle();
 
       final paydayCfg = await tester.runAsync(payCycleRepo.getConfig);
       expect(paydayCfg?.paydayEnabled, isTrue);
-      expect(paydayCfg?.defaultSalaryCents, 1200000);
+      expect(paydayCfg?.paydayDay, 15);
+      expect(paydayCfg?.defaultSalaryCents, isNull);
 
       // Export CSV via SAF local save sheet
       await scrollAndTap(

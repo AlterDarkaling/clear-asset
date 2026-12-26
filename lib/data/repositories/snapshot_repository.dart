@@ -1,7 +1,22 @@
 import 'package:clear_asset/core/utils/date_key.dart';
 import 'package:clear_asset/data/db/app_database.dart';
+import 'package:clear_asset/domain/models/valuation_models.dart';
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
+
+/// Optional dated non-expense exclusion recorded atomically alongside a daily
+/// balance update in [SnapshotRepository.upsertDailyBalance].
+final class BalanceExclusionInput {
+  const BalanceExclusionInput({
+    required this.type,
+    required this.amountCents,
+    this.label,
+  });
+
+  final AdjustmentType type;
+  final int amountCents;
+  final String? label;
+}
 
 /// Captures what changed during [SnapshotRepository.deleteOrUndoEditLog] so the
 /// caller can show an accurate message and offer 1-tap undo restoration.
@@ -12,6 +27,7 @@ final class DeletedEditLogResult {
     required this.restoredBalanceCents,
     required this.deletedWholeDaySnapshot,
     required this.expectedPrecedingLogId,
+    this.deletedAdjustments = const [],
   });
 
   final BalanceEditLogRow deletedLog;
@@ -25,6 +41,10 @@ final class DeletedEditLogResult {
   /// ID of the previous remaining edit log on the same `(accountId, recordDate)`,
   /// or `null` when [deletedLog] was the only log on that date.
   final String? expectedPrecedingLogId;
+
+  /// Dated exclusion rows on `deletedLog.recordDate` that were optionally
+  /// deleted together and can be restored atomically on undo.
+  final List<CycleAdjustmentRow> deletedAdjustments;
 }
 
 /// Full-DB preview computed before showing the delete/undo confirmation dialog
@@ -34,11 +54,13 @@ final class DeleteEditLogPreview {
     required this.isLatestForDate,
     required this.isOnlyLogForDate,
     required this.fallbackBalanceCents,
+    this.sameDayAdjustments = const [],
   });
 
   final bool isLatestForDate;
   final bool isOnlyLogForDate;
   final int fallbackBalanceCents;
+  final List<CycleAdjustmentRow> sameDayAdjustments;
 }
 
 /// Repository managing daily account balance snapshots and append-only edit logs.
@@ -53,6 +75,7 @@ class SnapshotRepository {
     required String recordDate,
     required int balanceCents,
     String? note,
+    BalanceExclusionInput? exclusion,
     DateTime? now,
   }) async {
     if (balanceCents < 0) {
@@ -60,6 +83,13 @@ class SnapshotRepository {
         balanceCents,
         'balanceCents',
         'Balance cannot be negative',
+      );
+    }
+    if (exclusion != null && exclusion.amountCents <= 0) {
+      throw ArgumentError.value(
+        exclusion.amountCents,
+        'exclusion.amountCents',
+        'Exclusion amount must be positive',
       );
     }
 
@@ -108,6 +138,25 @@ class SnapshotRepository {
               note: Value(note),
             ),
           );
+
+      if (exclusion != null) {
+        final trimmedLabel = exclusion.label?.trim();
+        await _db.into(_db.cycleAdjustments).insert(
+              CycleAdjustmentsCompanion.insert(
+                id: _uuid.v4(),
+                cycleKey: const Value(null),
+                recordDate: recordDate,
+                type: exclusion.type.storageValue,
+                amountCents: exclusion.amountCents,
+                label: Value(
+                  trimmedLabel == null || trimmedLabel.isEmpty
+                      ? null
+                      : trimmedLabel,
+                ),
+                createdAt: timestamp,
+              ),
+            );
+      }
     });
   }
 
@@ -187,10 +236,19 @@ class SnapshotRepository {
         fallbackBalanceCents = sameDayLogs.length > 1 ? sameDayLogs[1].newCents : 0;
       }
 
+      final sameDayAdjustments = await (_db.select(_db.cycleAdjustments)
+            ..where((t) => t.recordDate.equals(target.recordDate))
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.createdAt),
+              (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
+            ]))
+          .get();
+
       return DeleteEditLogPreview(
         isLatestForDate: isLatestForDate,
         isOnlyLogForDate: isOnlyLogForDate,
         fallbackBalanceCents: fallbackBalanceCents,
+        sameDayAdjustments: sameDayAdjustments,
       );
     });
   }
@@ -220,7 +278,10 @@ class SnapshotRepository {
   ///
   /// Throws [StateError] when the log does not exist or when a newer edit log
   /// exists on the same `(accountId, recordDate)`.
-  Future<DeletedEditLogResult> deleteOrUndoEditLog(String logId) async {
+  Future<DeletedEditLogResult> deleteOrUndoEditLog(
+    String logId, {
+    bool deleteSameDayAdjustments = false,
+  }) async {
     return _db.transaction(() async {
       final target = await (_db.select(_db.balanceEditLogs)
             ..where((t) => t.id.equals(logId)))
@@ -253,6 +314,22 @@ class SnapshotRepository {
             ))
           .getSingleOrNull();
 
+      var deletedAdjustments = const <CycleAdjustmentRow>[];
+      if (deleteSameDayAdjustments) {
+        deletedAdjustments = await (_db.select(_db.cycleAdjustments)
+              ..where((t) => t.recordDate.equals(target.recordDate))
+              ..orderBy([
+                (t) => OrderingTerm.asc(t.createdAt),
+                (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
+              ]))
+            .get();
+        if (deletedAdjustments.isNotEmpty) {
+          await (_db.delete(_db.cycleAdjustments)
+                ..where((t) => t.recordDate.equals(target.recordDate)))
+              .go();
+        }
+      }
+
       await (_db.delete(_db.balanceEditLogs)
             ..where((t) => t.id.equals(target.id)))
           .go();
@@ -271,6 +348,7 @@ class SnapshotRepository {
           restoredBalanceCents: null,
           deletedWholeDaySnapshot: true,
           expectedPrecedingLogId: null,
+          deletedAdjustments: deletedAdjustments,
         );
       }
 
@@ -289,6 +367,7 @@ class SnapshotRepository {
         restoredBalanceCents: fallbackLog.newCents,
         deletedWholeDaySnapshot: false,
         expectedPrecedingLogId: fallbackLog.id,
+        deletedAdjustments: deletedAdjustments,
       );
     });
   }
@@ -337,6 +416,19 @@ class SnapshotRepository {
                 recordDate: prevSnap.recordDate,
                 balanceCents: prevSnap.balanceCents,
                 updatedAt: prevSnap.updatedAt,
+              ),
+            );
+      }
+      for (final adj in result.deletedAdjustments) {
+        await _db.into(_db.cycleAdjustments).insertOnConflictUpdate(
+              CycleAdjustmentsCompanion.insert(
+                id: adj.id,
+                cycleKey: Value(adj.cycleKey),
+                recordDate: adj.recordDate,
+                type: adj.type,
+                amountCents: adj.amountCents,
+                label: Value(adj.label),
+                createdAt: adj.createdAt,
               ),
             );
       }

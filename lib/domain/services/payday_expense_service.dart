@@ -1,6 +1,7 @@
 import '../../core/utils/date_key.dart';
 import '../../data/db/app_database.dart';
 import '../../data/repositories/pay_cycle_repository.dart';
+import '../models/asset_category.dart';
 import '../models/valuation_models.dart';
 import 'valuation_engine.dart';
 
@@ -50,6 +51,42 @@ final class PaydayExpenseService {
     return config.shiftWeekendToFriday
         ? DateKey.shiftWeekendToFriday(baseDate)
         : baseDate;
+  }
+
+  /// Resolves the scheduled start date (`YYYY-MM-DD`) of the active pay cycle
+  /// covering [todayKey] when no persisted `PayCycleRow` covers [todayKey] yet.
+  String resolveScheduledCycleStartDate({
+    required String todayKey,
+    required PaydayConfig config,
+  }) {
+    final todayDt = DateKey.parse(todayKey);
+    final nextYear = todayDt.month == 12 ? todayDt.year + 1 : todayDt.year;
+    final nextMonth = todayDt.month == 12 ? 1 : todayDt.month + 1;
+    final nextScheduledStart = computeScheduledStartDate(
+      year: nextYear,
+      month: nextMonth,
+      config: config,
+    );
+    if (!DateKey.isAfter(nextScheduledStart, todayKey)) {
+      return nextScheduledStart;
+    }
+
+    final thisScheduledStart = computeScheduledStartDate(
+      year: todayDt.year,
+      month: todayDt.month,
+      config: config,
+    );
+    if (!DateKey.isAfter(thisScheduledStart, todayKey)) {
+      return thisScheduledStart;
+    }
+
+    final prevYear = todayDt.month == 1 ? todayDt.year - 1 : todayDt.year;
+    final prevMonth = todayDt.month == 1 ? 12 : todayDt.month - 1;
+    return computeScheduledStartDate(
+      year: prevYear,
+      month: prevMonth,
+      config: config,
+    );
   }
 
   /// Ensures a persisted [PayCycleRow] exists for [cycleKey] (`YYYY-MM`).
@@ -197,12 +234,6 @@ final class PaydayExpenseService {
         : eligible;
 
     final index = valuationEngine.buildIndex(snapshots);
-    final adjustmentsByCycle = <String, List<CycleAdjustmentRow>>{};
-    for (final adj in adjustments) {
-      adjustmentsByCycle
-          .putIfAbsent(adj.cycleKey, () => <CycleAdjustmentRow>[])
-          .add(adj);
-    }
 
     return recent
         .map(
@@ -211,8 +242,23 @@ final class PaydayExpenseService {
             todayKey: todayKey,
             accounts: accounts,
             index: index,
-            adjustments: adjustmentsByCycle[cycle.cycleKey] ?? const [],
+            adjustments: adjustments,
           ),
+        )
+        .toList(growable: false);
+  }
+
+  /// Returns all adjustments whose [CycleAdjustmentRow.recordDate] falls inside
+  /// `[cycle.startDate, cycle.endDate]`.
+  static List<CycleAdjustmentRow> adjustmentsInCycle(
+    List<CycleAdjustmentRow> adjustments,
+    PayCycleRow cycle,
+  ) {
+    return adjustments
+        .where(
+          (a) =>
+              a.recordDate.compareTo(cycle.startDate) >= 0 &&
+              a.recordDate.compareTo(cycle.endDate) <= 0,
         )
         .toList(growable: false);
   }
@@ -224,66 +270,138 @@ final class PaydayExpenseService {
     required SnapshotIndex index,
     required List<CycleAdjustmentRow> adjustments,
   }) {
-    final endRefDate =
-        cycle.endDate.compareTo(todayKey) > 0 ? todayKey : cycle.endDate;
-    final defaultStartRef = DateKey.addDays(cycle.startDate, -1);
-    final earliest = index.earliestDate;
+    final isInProgress = !DateKey.isAfter(todayKey, cycle.endDate);
+    final cutoffDate = isInProgress ? todayKey : cycle.endDate;
+    final remainingDays = isInProgress
+        ? DateKey.daysBetween(todayKey, DateKey.addDays(cycle.endDate, 1))
+        : 0;
 
-    final String startRefDate;
+    final includedLiquidIds = <String>{
+      for (final a in accounts)
+        if (a.includeInTotal &&
+            (AssetCategory.fromStorage(a.category) == AssetCategory.liquid ||
+                AssetCategory.fromStorage(a.category) ==
+                    AssetCategory.liability))
+          a.id,
+    };
+
+    final allLiquidDates = includedLiquidIds.isEmpty
+        ? const <String>[]
+        : index.distinctDates(
+            maxDate: cutoffDate,
+            accountIds: includedLiquidIds,
+          );
+    final cycleDates = allLiquidDates
+        .where((d) => d.compareTo(cycle.startDate) >= 0)
+        .toList(growable: false);
+    final preCycleDates = allLiquidDates
+        .where((d) => d.compareTo(cycle.startDate) < 0)
+        .toList(growable: false);
+
+    if (cycleDates.isEmpty) {
+      return PayCycleReport(
+        cycleKey: cycle.cycleKey,
+        startDate: cycle.startDate,
+        endDate: cycle.endDate,
+        startRefDate: null,
+        endRefDate: null,
+        carriedFromDate: null,
+        dataStatus: PayCycleDataStatus.noSnapshot,
+        isInProgress: isInProgress,
+        elapsedDays: 0,
+        remainingDays: remainingDays,
+        isManualOverride: cycle.isManualOverride,
+        isFirstCycleFallback: preCycleDates.isEmpty,
+        startLiquidNetCents: 0,
+        endLiquidNetCents: 0,
+        liquidNetDeltaCents: 0,
+        totalSalaryCents: 0,
+        totalOtherInflowCents: 0,
+        totalToInvestmentCents: 0,
+        totalFromInvestmentCents: 0,
+        netExcludedInflowCents: 0,
+        estimatedSpendingCents: 0,
+        dailyAverageCents: 0,
+        savingsRate: null,
+        hasNegativeSpendingWarning: false,
+        hasConfirmedSalary: false,
+      );
+    }
+
+    if (preCycleDates.isEmpty && cycleDates.length == 1) {
+      final startRefDate = cycleDates.first;
+      final startLiquidNetCents =
+          index.evaluateOn(startRefDate, accounts).liquidNetWorthCents;
+      return PayCycleReport(
+        cycleKey: cycle.cycleKey,
+        startDate: cycle.startDate,
+        endDate: cycle.endDate,
+        startRefDate: startRefDate,
+        endRefDate: startRefDate,
+        carriedFromDate: null,
+        dataStatus: PayCycleDataStatus.baselineOnly,
+        isInProgress: isInProgress,
+        elapsedDays: 0,
+        remainingDays: remainingDays,
+        isManualOverride: cycle.isManualOverride,
+        isFirstCycleFallback: true,
+        startLiquidNetCents: startLiquidNetCents,
+        endLiquidNetCents: startLiquidNetCents,
+        liquidNetDeltaCents: 0,
+        totalSalaryCents: 0,
+        totalOtherInflowCents: 0,
+        totalToInvestmentCents: 0,
+        totalFromInvestmentCents: 0,
+        netExcludedInflowCents: 0,
+        estimatedSpendingCents: 0,
+        dailyAverageCents: 0,
+        savingsRate: null,
+        hasNegativeSpendingWarning: false,
+        hasConfirmedSalary: false,
+      );
+    }
+
     final bool isFirstCycleFallback;
-    if (earliest != null && earliest.compareTo(defaultStartRef) <= 0) {
-      startRefDate = defaultStartRef;
+    final String startRefDate;
+    final String? carriedFromDate;
+    if (preCycleDates.isNotEmpty) {
       isFirstCycleFallback = false;
-    } else if (earliest != null && earliest.compareTo(endRefDate) <= 0) {
-      startRefDate = earliest;
-      isFirstCycleFallback = true;
+      startRefDate = DateKey.addDays(cycle.startDate, -1);
+      carriedFromDate = preCycleDates.last;
     } else {
-      startRefDate = cycle.startDate;
       isFirstCycleFallback = true;
+      startRefDate = cycleDates.first;
+      carriedFromDate = null;
     }
 
-    final startValuation = index.evaluateOn(startRefDate, accounts);
-    final endValuation = index.evaluateOn(endRefDate, accounts);
-
-    final startLiquidNetCents = startValuation.liquidNetWorthCents;
-    final endLiquidNetCents = endValuation.liquidNetWorthCents;
+    final endRefDate = cycleDates.last;
+    final startLiquidNetCents =
+        index.evaluateOn(startRefDate, accounts).liquidNetWorthCents;
+    final endLiquidNetCents =
+        index.evaluateOn(endRefDate, accounts).liquidNetWorthCents;
     final liquidNetDeltaCents = endLiquidNetCents - startLiquidNetCents;
+    final elapsedDays = DateKey.daysBetween(startRefDate, endRefDate);
 
-    var totalSalaryCents = 0;
-    var totalOtherInflowCents = 0;
-    var totalToInvestmentCents = 0;
-    var totalFromInvestmentCents = 0;
-    var hasConfirmedSalary = false;
-
-    for (final adj in adjustments) {
-      if (adj.cycleKey != cycle.cycleKey) continue;
-      switch (AdjustmentType.fromStorage(adj.type)) {
-        case AdjustmentType.salary:
-          totalSalaryCents += adj.amountCents;
-          hasConfirmedSalary = true;
-        case AdjustmentType.otherInflow:
-          totalOtherInflowCents += adj.amountCents;
-        case AdjustmentType.toInvestment:
-          totalToInvestmentCents += adj.amountCents;
-        case AdjustmentType.fromInvestment:
-          totalFromInvestmentCents += adj.amountCents;
-      }
-    }
-
-    final netExternalInflowCents = totalSalaryCents +
-        totalOtherInflowCents +
-        totalFromInvestmentCents -
-        totalToInvestmentCents;
-
-    final estimatedSpendingCents = netExternalInflowCents - liquidNetDeltaCents;
-    final rawDays = DateKey.daysBetween(startRefDate, endRefDate);
-    final elapsedDays = rawDays > 0 ? rawDays : 1;
+    final adjSummary = ValuationEngine.summarizeAdjustmentsInWindow(
+      adjustments,
+      afterExclusive: startRefDate,
+      upToInclusive: endRefDate,
+    );
+    final totalSalaryCents = adjSummary.totalSalaryCents;
+    final totalOtherInflowCents = adjSummary.totalOtherInflowCents;
+    final totalToInvestmentCents = adjSummary.totalToInvestmentCents;
+    final totalFromInvestmentCents = adjSummary.totalFromInvestmentCents;
+    final netExcludedInflowCents = adjSummary.netExcludedInflowCents;
+    final hasConfirmedSalary = totalSalaryCents > 0;
+    final estimatedSpendingCents =
+        (startLiquidNetCents - endLiquidNetCents) + netExcludedInflowCents;
     final dailyAverageCents = estimatedSpendingCents ~/ elapsedDays;
 
-    final double? savingsRate = netExternalInflowCents > 0
-        ? (netExternalInflowCents - estimatedSpendingCents) /
-            netExternalInflowCents
-        : null;
+    final incomeBaseCents = totalSalaryCents + totalOtherInflowCents;
+    final double? savingsRate =
+        (totalSalaryCents > 0 && estimatedSpendingCents >= 0)
+            ? (incomeBaseCents - estimatedSpendingCents) / incomeBaseCents
+            : null;
 
     return PayCycleReport(
       cycleKey: cycle.cycleKey,
@@ -291,6 +409,11 @@ final class PaydayExpenseService {
       endDate: cycle.endDate,
       startRefDate: startRefDate,
       endRefDate: endRefDate,
+      carriedFromDate: carriedFromDate,
+      dataStatus: PayCycleDataStatus.ready,
+      isInProgress: isInProgress,
+      elapsedDays: elapsedDays,
+      remainingDays: remainingDays,
       isManualOverride: cycle.isManualOverride,
       isFirstCycleFallback: isFirstCycleFallback,
       startLiquidNetCents: startLiquidNetCents,
@@ -300,7 +423,7 @@ final class PaydayExpenseService {
       totalOtherInflowCents: totalOtherInflowCents,
       totalToInvestmentCents: totalToInvestmentCents,
       totalFromInvestmentCents: totalFromInvestmentCents,
-      netExternalInflowCents: netExternalInflowCents,
+      netExcludedInflowCents: netExcludedInflowCents,
       estimatedSpendingCents: estimatedSpendingCents,
       dailyAverageCents: dailyAverageCents,
       savingsRate: savingsRate,

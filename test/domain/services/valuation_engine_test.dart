@@ -965,5 +965,108 @@ void main() {
         expect(firstMonth.sinceMonthStart?.dailyAverageDeltaCents, -2000);
       },
     );
+
+    test(
+      'computeRecentComparison supports liquidOnly, periodStartDate, and dated income exclusions strictly inside (startRef, endRef]',
+      () {
+        final accounts = [
+          _account(id: 'cash', name: '现金', category: AssetCategory.liquid),
+          _account(
+            id: 'card',
+            name: '信用卡',
+            category: AssetCategory.liability,
+          ),
+          _account(
+            id: 'fund',
+            name: '基金',
+            category: AssetCategory.investment,
+          ),
+        ];
+        final snapshots = [
+          _snapshot(accountId: 'cash', date: '2026-12-16', cents: 500000),
+          _snapshot(accountId: 'fund', date: '2026-12-16', cents: 500000),
+          // Dec 17 payday +1,000,000, spend 20,000 -> cash 1,480,000; fund jumps wildly.
+          _snapshot(accountId: 'cash', date: '2026-12-17', cents: 1480000),
+          _snapshot(accountId: 'card', date: '2026-12-17', cents: 0),
+          _snapshot(accountId: 'fund', date: '2026-12-17', cents: 900000),
+          // Fund-only snapshot on 12-20 must NOT affect liquidOnly dates or deltas.
+          _snapshot(accountId: 'fund', date: '2026-12-20', cents: 200000),
+          // Dec 22 friend transfer +50,000 (excluded), spend 30,000 on card -> cash 1,530,000, card 30,000 -> liquidNet 1,500,000
+          _snapshot(accountId: 'cash', date: '2026-12-22', cents: 1530000),
+          _snapshot(accountId: 'card', date: '2026-12-22', cents: 30000),
+        ];
+        final adjustments = [
+          // On 12-16 (== startRef) -> excluded from (12-16, 12-22]
+          const CycleAdjustmentRow(
+            id: 'adj-pre',
+            cycleKey: '2026-11',
+            recordDate: '2026-12-16',
+            type: 'other_inflow',
+            amountCents: 99999,
+            createdAt: '2026-12-16T08:00:00.000000Z',
+          ),
+          const CycleAdjustmentRow(
+            id: 'adj-sal',
+            cycleKey: '2026-12',
+            recordDate: '2026-12-17',
+            type: 'salary',
+            amountCents: 1000000,
+            createdAt: '2026-12-17T08:00:00.000000Z',
+          ),
+          const CycleAdjustmentRow(
+            id: 'adj-friend',
+            cycleKey: '2026-12',
+            recordDate: '2026-12-22',
+            type: 'other_inflow',
+            amountCents: 50000,
+            createdAt: '2026-12-22T08:00:00.000000Z',
+          ),
+        ];
+
+        final comp = engine.computeRecentComparison(
+          accounts: accounts,
+          snapshots: snapshots,
+          todayKey: '2026-12-25',
+          liquidOnly: true,
+          periodStartDate: '2026-12-17',
+          adjustments: adjustments,
+        );
+        expect(comp.isCycleScoped, isTrue);
+        expect(comp.isLiquidOnly, isTrue);
+        expect(comp.latestDateKey, '2026-12-22');
+
+        // Since last record (12-17 -> 12-22, 5 days): raw +20,000, excluded +50,000 -> real delta -30,000 (spending 30,000)
+        expect(comp.sinceLastRecord?.startRefDate, '2026-12-17');
+        expect(comp.sinceLastRecord?.endRefDate, '2026-12-22');
+        expect(comp.sinceLastRecord?.elapsedDays, 5);
+        expect(comp.sinceLastRecord?.excludedInflowCents, 50000);
+        expect(comp.sinceLastRecord?.deltaCents, -30000);
+        expect(comp.sinceLastRecord?.spendingCents, 30000);
+        expect(comp.sinceLastRecord?.dailyAverageDeltaCents, -6000);
+
+        // Since cycle start (12-16 -> 12-22, 6 days): raw +1,000,000, excluded +1,050,000 -> real delta -50,000 (spending 50,000)
+        expect(comp.sincePeriodStart?.startRefDate, '2026-12-16');
+        expect(comp.sincePeriodStart?.endRefDate, '2026-12-22');
+        expect(comp.sincePeriodStart?.elapsedDays, 6);
+        expect(comp.sincePeriodStart?.excludedInflowCents, 1050000);
+        expect(comp.sincePeriodStart?.deltaCents, -50000);
+        expect(comp.sincePeriodStart?.spendingCents, 50000);
+        expect(comp.sincePeriodStart?.isFirstMonthFallback, isFalse);
+
+        // First-ever cycle with only 1 snapshot inside and none before -> sincePeriodStart is null.
+        final singleInCycle = engine.computeRecentComparison(
+          accounts: accounts,
+          snapshots: [
+            _snapshot(accountId: 'cash', date: '2026-12-22', cents: 1500000),
+          ],
+          todayKey: '2026-12-25',
+          liquidOnly: true,
+          periodStartDate: '2026-12-17',
+          adjustments: adjustments,
+        );
+        expect(singleInCycle.sincePeriodStart, isNull);
+        expect(singleInCycle.sinceLastRecord, isNull);
+      },
+    );
   });
 }

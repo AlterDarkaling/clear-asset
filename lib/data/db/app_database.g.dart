@@ -1777,12 +1777,20 @@ class $CycleAdjustmentsTable extends CycleAdjustments
   late final GeneratedColumn<String> cycleKey = GeneratedColumn<String>(
     'cycle_key',
     aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _recordDateMeta = const VerificationMeta(
+    'recordDate',
+  );
+  @override
+  late final GeneratedColumn<String> recordDate = GeneratedColumn<String>(
+    'record_date',
+    aliasedName,
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
-    defaultConstraints: GeneratedColumn.constraintIsAlways(
-      'REFERENCES pay_cycles (cycle_key) ON DELETE CASCADE',
-    ),
   );
   static const VerificationMeta _typeMeta = const VerificationMeta('type');
   @override
@@ -1828,6 +1836,7 @@ class $CycleAdjustmentsTable extends CycleAdjustments
   List<GeneratedColumn> get $columns => [
     id,
     cycleKey,
+    recordDate,
     type,
     amountCents,
     label,
@@ -1855,8 +1864,14 @@ class $CycleAdjustmentsTable extends CycleAdjustments
         _cycleKeyMeta,
         cycleKey.isAcceptableOrUnknown(data['cycle_key']!, _cycleKeyMeta),
       );
+    }
+    if (data.containsKey('record_date')) {
+      context.handle(
+        _recordDateMeta,
+        recordDate.isAcceptableOrUnknown(data['record_date']!, _recordDateMeta),
+      );
     } else if (isInserting) {
-      context.missing(_cycleKeyMeta);
+      context.missing(_recordDateMeta);
     }
     if (data.containsKey('type')) {
       context.handle(
@@ -1907,6 +1922,10 @@ class $CycleAdjustmentsTable extends CycleAdjustments
       cycleKey: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}cycle_key'],
+      ),
+      recordDate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}record_date'],
       )!,
       type: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -1936,14 +1955,16 @@ class $CycleAdjustmentsTable extends CycleAdjustments
 class CycleAdjustmentRow extends DataClass
     implements Insertable<CycleAdjustmentRow> {
   final String id;
-  final String cycleKey;
+  final String? cycleKey;
+  final String recordDate;
   final String type;
   final int amountCents;
   final String? label;
   final String createdAt;
   const CycleAdjustmentRow({
     required this.id,
-    required this.cycleKey,
+    this.cycleKey,
+    required this.recordDate,
     required this.type,
     required this.amountCents,
     this.label,
@@ -1953,7 +1974,10 @@ class CycleAdjustmentRow extends DataClass
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<String>(id);
-    map['cycle_key'] = Variable<String>(cycleKey);
+    if (!nullToAbsent || cycleKey != null) {
+      map['cycle_key'] = Variable<String>(cycleKey);
+    }
+    map['record_date'] = Variable<String>(recordDate);
     map['type'] = Variable<String>(type);
     map['amount_cents'] = Variable<int>(amountCents);
     if (!nullToAbsent || label != null) {
@@ -1966,7 +1990,10 @@ class CycleAdjustmentRow extends DataClass
   CycleAdjustmentsCompanion toCompanion(bool nullToAbsent) {
     return CycleAdjustmentsCompanion(
       id: Value(id),
-      cycleKey: Value(cycleKey),
+      cycleKey: cycleKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(cycleKey),
+      recordDate: Value(recordDate),
       type: Value(type),
       amountCents: Value(amountCents),
       label: label == null && nullToAbsent
@@ -1983,7 +2010,8 @@ class CycleAdjustmentRow extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return CycleAdjustmentRow(
       id: serializer.fromJson<String>(json['id']),
-      cycleKey: serializer.fromJson<String>(json['cycleKey']),
+      cycleKey: serializer.fromJson<String?>(json['cycleKey']),
+      recordDate: serializer.fromJson<String>(json['recordDate']),
       type: serializer.fromJson<String>(json['type']),
       amountCents: serializer.fromJson<int>(json['amountCents']),
       label: serializer.fromJson<String?>(json['label']),
@@ -1995,7 +2023,8 @@ class CycleAdjustmentRow extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<String>(id),
-      'cycleKey': serializer.toJson<String>(cycleKey),
+      'cycleKey': serializer.toJson<String?>(cycleKey),
+      'recordDate': serializer.toJson<String>(recordDate),
       'type': serializer.toJson<String>(type),
       'amountCents': serializer.toJson<int>(amountCents),
       'label': serializer.toJson<String?>(label),
@@ -2005,14 +2034,16 @@ class CycleAdjustmentRow extends DataClass
 
   CycleAdjustmentRow copyWith({
     String? id,
-    String? cycleKey,
+    Value<String?> cycleKey = const Value.absent(),
+    String? recordDate,
     String? type,
     int? amountCents,
     Value<String?> label = const Value.absent(),
     String? createdAt,
   }) => CycleAdjustmentRow(
     id: id ?? this.id,
-    cycleKey: cycleKey ?? this.cycleKey,
+    cycleKey: cycleKey.present ? cycleKey.value : this.cycleKey,
+    recordDate: recordDate ?? this.recordDate,
     type: type ?? this.type,
     amountCents: amountCents ?? this.amountCents,
     label: label.present ? label.value : this.label,
@@ -2022,6 +2053,9 @@ class CycleAdjustmentRow extends DataClass
     return CycleAdjustmentRow(
       id: data.id.present ? data.id.value : this.id,
       cycleKey: data.cycleKey.present ? data.cycleKey.value : this.cycleKey,
+      recordDate: data.recordDate.present
+          ? data.recordDate.value
+          : this.recordDate,
       type: data.type.present ? data.type.value : this.type,
       amountCents: data.amountCents.present
           ? data.amountCents.value
@@ -2036,6 +2070,7 @@ class CycleAdjustmentRow extends DataClass
     return (StringBuffer('CycleAdjustmentRow(')
           ..write('id: $id, ')
           ..write('cycleKey: $cycleKey, ')
+          ..write('recordDate: $recordDate, ')
           ..write('type: $type, ')
           ..write('amountCents: $amountCents, ')
           ..write('label: $label, ')
@@ -2045,14 +2080,22 @@ class CycleAdjustmentRow extends DataClass
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, cycleKey, type, amountCents, label, createdAt);
+  int get hashCode => Object.hash(
+    id,
+    cycleKey,
+    recordDate,
+    type,
+    amountCents,
+    label,
+    createdAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is CycleAdjustmentRow &&
           other.id == this.id &&
           other.cycleKey == this.cycleKey &&
+          other.recordDate == this.recordDate &&
           other.type == this.type &&
           other.amountCents == this.amountCents &&
           other.label == this.label &&
@@ -2061,7 +2104,8 @@ class CycleAdjustmentRow extends DataClass
 
 class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
   final Value<String> id;
-  final Value<String> cycleKey;
+  final Value<String?> cycleKey;
+  final Value<String> recordDate;
   final Value<String> type;
   final Value<int> amountCents;
   final Value<String?> label;
@@ -2070,6 +2114,7 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
   const CycleAdjustmentsCompanion({
     this.id = const Value.absent(),
     this.cycleKey = const Value.absent(),
+    this.recordDate = const Value.absent(),
     this.type = const Value.absent(),
     this.amountCents = const Value.absent(),
     this.label = const Value.absent(),
@@ -2078,20 +2123,22 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
   });
   CycleAdjustmentsCompanion.insert({
     required String id,
-    required String cycleKey,
+    this.cycleKey = const Value.absent(),
+    required String recordDate,
     required String type,
     required int amountCents,
     this.label = const Value.absent(),
     required String createdAt,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
-       cycleKey = Value(cycleKey),
+       recordDate = Value(recordDate),
        type = Value(type),
        amountCents = Value(amountCents),
        createdAt = Value(createdAt);
   static Insertable<CycleAdjustmentRow> custom({
     Expression<String>? id,
     Expression<String>? cycleKey,
+    Expression<String>? recordDate,
     Expression<String>? type,
     Expression<int>? amountCents,
     Expression<String>? label,
@@ -2101,6 +2148,7 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
     return RawValuesInsertable({
       if (id != null) 'id': id,
       if (cycleKey != null) 'cycle_key': cycleKey,
+      if (recordDate != null) 'record_date': recordDate,
       if (type != null) 'type': type,
       if (amountCents != null) 'amount_cents': amountCents,
       if (label != null) 'label': label,
@@ -2111,7 +2159,8 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
 
   CycleAdjustmentsCompanion copyWith({
     Value<String>? id,
-    Value<String>? cycleKey,
+    Value<String?>? cycleKey,
+    Value<String>? recordDate,
     Value<String>? type,
     Value<int>? amountCents,
     Value<String?>? label,
@@ -2121,6 +2170,7 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
     return CycleAdjustmentsCompanion(
       id: id ?? this.id,
       cycleKey: cycleKey ?? this.cycleKey,
+      recordDate: recordDate ?? this.recordDate,
       type: type ?? this.type,
       amountCents: amountCents ?? this.amountCents,
       label: label ?? this.label,
@@ -2137,6 +2187,9 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
     }
     if (cycleKey.present) {
       map['cycle_key'] = Variable<String>(cycleKey.value);
+    }
+    if (recordDate.present) {
+      map['record_date'] = Variable<String>(recordDate.value);
     }
     if (type.present) {
       map['type'] = Variable<String>(type.value);
@@ -2161,6 +2214,7 @@ class CycleAdjustmentsCompanion extends UpdateCompanion<CycleAdjustmentRow> {
     return (StringBuffer('CycleAdjustmentsCompanion(')
           ..write('id: $id, ')
           ..write('cycleKey: $cycleKey, ')
+          ..write('recordDate: $recordDate, ')
           ..write('type: $type, ')
           ..write('amountCents: $amountCents, ')
           ..write('label: $label, ')
@@ -2402,9 +2456,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'idx_balance_edit_logs_account_date_edited',
     'CREATE INDEX idx_balance_edit_logs_account_date_edited ON balance_edit_logs (account_id, record_date, edited_at)',
   );
-  late final Index idxCycleAdjustmentsCycleCreated = Index(
-    'idx_cycle_adjustments_cycle_created',
-    'CREATE INDEX idx_cycle_adjustments_cycle_created ON cycle_adjustments (cycle_key, created_at)',
+  late final Index idxCycleAdjustmentsDateCreated = Index(
+    'idx_cycle_adjustments_date_created',
+    'CREATE INDEX idx_cycle_adjustments_date_created ON cycle_adjustments (record_date, created_at)',
   );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
@@ -2419,7 +2473,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     appSettings,
     idxBalanceEditLogsAccountEdited,
     idxBalanceEditLogsAccountDateEdited,
-    idxCycleAdjustmentsCycleCreated,
+    idxCycleAdjustmentsDateCreated,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -2436,13 +2490,6 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         limitUpdateKind: UpdateKind.delete,
       ),
       result: [TableUpdate('balance_edit_logs', kind: UpdateKind.delete)],
-    ),
-    WritePropagation(
-      on: TableUpdateQuery.onTableName(
-        'pay_cycles',
-        limitUpdateKind: UpdateKind.delete,
-      ),
-      result: [TableUpdate('cycle_adjustments', kind: UpdateKind.delete)],
     ),
   ]);
 }
@@ -3648,32 +3695,6 @@ typedef $$PayCyclesTableUpdateCompanionBuilder = PayCyclesCompanion Function({
   Value<int> rowid,
 });
 
-final class $$PayCyclesTableReferences
-    extends BaseReferences<_$AppDatabase, $PayCyclesTable, PayCycleRow> {
-  $$PayCyclesTableReferences(super.$_db, super.$_table, super.$_typedResult);
-
-  static MultiTypedResultKey<$CycleAdjustmentsTable, List<CycleAdjustmentRow>>
-  _cycleAdjustmentsRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
-    db.cycleAdjustments,
-    aliasName: 'pay_cycles__cycle_key__cycle_adjustments__cycle_key',
-  );
-
-  $$CycleAdjustmentsTableProcessedTableManager get cycleAdjustmentsRefs {
-    final manager =
-        $$CycleAdjustmentsTableTableManager($_db, $_db.cycleAdjustments).filter(
-          (f) =>
-              f.cycleKey.cycleKey.sqlEquals($_itemColumn<String>('cycle_key')!),
-        );
-
-    final cache = $_typedResult.readTableOrNull(
-      _cycleAdjustmentsRefsTable($_db),
-    );
-    return ProcessedTableManager(
-      manager.$state.copyWith(prefetchedData: cache),
-    );
-  }
-}
-
 class $$PayCyclesTableFilterComposer
     extends Composer<_$AppDatabase, $PayCyclesTable> {
   $$PayCyclesTableFilterComposer({
@@ -3702,31 +3723,6 @@ class $$PayCyclesTableFilterComposer
     column: $table.isManualOverride,
     builder: (column) => ColumnFilters(column),
   );
-
-  Expression<bool> cycleAdjustmentsRefs(
-    Expression<bool> Function($$CycleAdjustmentsTableFilterComposer f) f,
-  ) {
-    final $$CycleAdjustmentsTableFilterComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.cycleKey,
-      referencedTable: $db.cycleAdjustments,
-      getReferencedColumn: (t) => t.cycleKey,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$CycleAdjustmentsTableFilterComposer(
-            $db: $db,
-            $table: $db.cycleAdjustments,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return f(composer);
-  }
 }
 
 class $$PayCyclesTableOrderingComposer
@@ -3781,31 +3777,6 @@ class $$PayCyclesTableAnnotationComposer
     column: $table.isManualOverride,
     builder: (column) => column,
   );
-
-  Expression<T> cycleAdjustmentsRefs<T extends Object>(
-    Expression<T> Function($$CycleAdjustmentsTableAnnotationComposer a) f,
-  ) {
-    final $$CycleAdjustmentsTableAnnotationComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.cycleKey,
-      referencedTable: $db.cycleAdjustments,
-      getReferencedColumn: (t) => t.cycleKey,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$CycleAdjustmentsTableAnnotationComposer(
-            $db: $db,
-            $table: $db.cycleAdjustments,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return f(composer);
-  }
 }
 
 class $$PayCyclesTableTableManager
@@ -3819,9 +3790,12 @@ class $$PayCyclesTableTableManager
           $$PayCyclesTableAnnotationComposer,
           $$PayCyclesTableCreateCompanionBuilder,
           $$PayCyclesTableUpdateCompanionBuilder,
-          (PayCycleRow, $$PayCyclesTableReferences),
+          (
+            PayCycleRow,
+            BaseReferences<_$AppDatabase, $PayCyclesTable, PayCycleRow>,
+          ),
           PayCycleRow,
-          PrefetchHooks Function({bool cycleAdjustmentsRefs})
+          PrefetchHooks Function()
         > {
   $$PayCyclesTableTableManager(_$AppDatabase db, $PayCyclesTable table)
     : super(
@@ -3866,43 +3840,15 @@ class $$PayCyclesTableTableManager
               .map(
                 (e) => (
                   e.readTable<$PayCyclesTable, PayCycleRow>(table),
-                  $$PayCyclesTableReferences(db, table, e),
+                  BaseReferences<_$AppDatabase, $PayCyclesTable, PayCycleRow>(
+                    db,
+                    table,
+                    e,
+                  ),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: ({cycleAdjustmentsRefs = false}) {
-            return PrefetchHooks(
-              db: db,
-              explicitlyWatchedTables: [
-                if (cycleAdjustmentsRefs) db.cycleAdjustments,
-              ],
-              addJoins: null,
-              getPrefetchedDataCallback: (items) async {
-                return [
-                  if (cycleAdjustmentsRefs)
-                    await $_getPrefetchedDataByColumns<
-                      PayCycleRow,
-                      $PayCyclesTable,
-                      CycleAdjustmentRow,
-                      $CycleAdjustmentsTable
-                    >(
-                      currentTable: table,
-                      referencedTable: $$PayCyclesTableReferences
-                          ._cycleAdjustmentsRefsTable(db),
-                      managerFromTypedResult: (p0) =>
-                          $$PayCyclesTableReferences(
-                            db,
-                            table,
-                            p0,
-                          ).cycleAdjustmentsRefs,
-                      currentColumn: 'cycle_key',
-                      referencedColumn: 'cycle_key',
-                      typedResults: items,
-                    ),
-                ];
-              },
-            );
-          },
+          prefetchHooksCallback: null,
         ),
       );
 }
@@ -3917,14 +3863,18 @@ typedef $$PayCyclesTableProcessedTableManager =
       $$PayCyclesTableAnnotationComposer,
       $$PayCyclesTableCreateCompanionBuilder,
       $$PayCyclesTableUpdateCompanionBuilder,
-      (PayCycleRow, $$PayCyclesTableReferences),
+      (
+        PayCycleRow,
+        BaseReferences<_$AppDatabase, $PayCyclesTable, PayCycleRow>,
+      ),
       PayCycleRow,
-      PrefetchHooks Function({bool cycleAdjustmentsRefs})
+      PrefetchHooks Function()
     >;
 typedef $$CycleAdjustmentsTableCreateCompanionBuilder =
     CycleAdjustmentsCompanion Function({
       required String id,
-      required String cycleKey,
+      Value<String?> cycleKey,
+      required String recordDate,
       required String type,
       required int amountCents,
       Value<String?> label,
@@ -3934,44 +3884,14 @@ typedef $$CycleAdjustmentsTableCreateCompanionBuilder =
 typedef $$CycleAdjustmentsTableUpdateCompanionBuilder =
     CycleAdjustmentsCompanion Function({
       Value<String> id,
-      Value<String> cycleKey,
+      Value<String?> cycleKey,
+      Value<String> recordDate,
       Value<String> type,
       Value<int> amountCents,
       Value<String?> label,
       Value<String> createdAt,
       Value<int> rowid,
     });
-
-final class $$CycleAdjustmentsTableReferences
-    extends
-        BaseReferences<
-          _$AppDatabase,
-          $CycleAdjustmentsTable,
-          CycleAdjustmentRow
-        > {
-  $$CycleAdjustmentsTableReferences(
-    super.$_db,
-    super.$_table,
-    super.$_typedResult,
-  );
-
-  static $PayCyclesTable _cycleKeyTable(_$AppDatabase db) => db.payCycles
-      .createAlias('cycle_adjustments__cycle_key__pay_cycles__cycle_key');
-
-  $$PayCyclesTableProcessedTableManager get cycleKey {
-    final $_column = $_itemColumn<String>('cycle_key')!;
-
-    final manager = $$PayCyclesTableTableManager(
-      $_db,
-      $_db.payCycles,
-    ).filter((f) => f.cycleKey.sqlEquals($_column));
-    final item = $_typedResult.readTableOrNull(_cycleKeyTable($_db));
-    if (item == null) return manager;
-    return ProcessedTableManager(
-      manager.$state.copyWith(prefetchedData: [item]),
-    );
-  }
-}
 
 class $$CycleAdjustmentsTableFilterComposer
     extends Composer<_$AppDatabase, $CycleAdjustmentsTable> {
@@ -3984,6 +3904,16 @@ class $$CycleAdjustmentsTableFilterComposer
   });
   ColumnFilters<String> get id => $composableBuilder(
     column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get cycleKey => $composableBuilder(
+    column: $table.cycleKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get recordDate => $composableBuilder(
+    column: $table.recordDate,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -4006,29 +3936,6 @@ class $$CycleAdjustmentsTableFilterComposer
     column: $table.createdAt,
     builder: (column) => ColumnFilters(column),
   );
-
-  $$PayCyclesTableFilterComposer get cycleKey {
-    final $$PayCyclesTableFilterComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.cycleKey,
-      referencedTable: $db.payCycles,
-      getReferencedColumn: (t) => t.cycleKey,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$PayCyclesTableFilterComposer(
-            $db: $db,
-            $table: $db.payCycles,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return composer;
-  }
 }
 
 class $$CycleAdjustmentsTableOrderingComposer
@@ -4042,6 +3949,16 @@ class $$CycleAdjustmentsTableOrderingComposer
   });
   ColumnOrderings<String> get id => $composableBuilder(
     column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get cycleKey => $composableBuilder(
+    column: $table.cycleKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get recordDate => $composableBuilder(
+    column: $table.recordDate,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -4064,29 +3981,6 @@ class $$CycleAdjustmentsTableOrderingComposer
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
   );
-
-  $$PayCyclesTableOrderingComposer get cycleKey {
-    final $$PayCyclesTableOrderingComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.cycleKey,
-      referencedTable: $db.payCycles,
-      getReferencedColumn: (t) => t.cycleKey,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$PayCyclesTableOrderingComposer(
-            $db: $db,
-            $table: $db.payCycles,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return composer;
-  }
 }
 
 class $$CycleAdjustmentsTableAnnotationComposer
@@ -4101,6 +3995,14 @@ class $$CycleAdjustmentsTableAnnotationComposer
   GeneratedColumn<String> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
+  GeneratedColumn<String> get cycleKey =>
+      $composableBuilder(column: $table.cycleKey, builder: (column) => column);
+
+  GeneratedColumn<String> get recordDate => $composableBuilder(
+    column: $table.recordDate,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get type =>
       $composableBuilder(column: $table.type, builder: (column) => column);
 
@@ -4114,29 +4016,6 @@ class $$CycleAdjustmentsTableAnnotationComposer
 
   GeneratedColumn<String> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
-
-  $$PayCyclesTableAnnotationComposer get cycleKey {
-    final $$PayCyclesTableAnnotationComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.cycleKey,
-      referencedTable: $db.payCycles,
-      getReferencedColumn: (t) => t.cycleKey,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$PayCyclesTableAnnotationComposer(
-            $db: $db,
-            $table: $db.payCycles,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return composer;
-  }
 }
 
 class $$CycleAdjustmentsTableTableManager
@@ -4150,9 +4029,16 @@ class $$CycleAdjustmentsTableTableManager
           $$CycleAdjustmentsTableAnnotationComposer,
           $$CycleAdjustmentsTableCreateCompanionBuilder,
           $$CycleAdjustmentsTableUpdateCompanionBuilder,
-          (CycleAdjustmentRow, $$CycleAdjustmentsTableReferences),
+          (
+            CycleAdjustmentRow,
+            BaseReferences<
+              _$AppDatabase,
+              $CycleAdjustmentsTable,
+              CycleAdjustmentRow
+            >,
+          ),
           CycleAdjustmentRow,
-          PrefetchHooks Function({bool cycleKey})
+          PrefetchHooks Function()
         > {
   $$CycleAdjustmentsTableTableManager(
     _$AppDatabase db,
@@ -4170,7 +4056,8 @@ class $$CycleAdjustmentsTableTableManager
           updateCompanionCallback:
               ({
                 Value<String> id = const Value.absent(),
-                Value<String> cycleKey = const Value.absent(),
+                Value<String?> cycleKey = const Value.absent(),
+                Value<String> recordDate = const Value.absent(),
                 Value<String> type = const Value.absent(),
                 Value<int> amountCents = const Value.absent(),
                 Value<String?> label = const Value.absent(),
@@ -4179,6 +4066,7 @@ class $$CycleAdjustmentsTableTableManager
               }) => CycleAdjustmentsCompanion(
                 id: id,
                 cycleKey: cycleKey,
+                recordDate: recordDate,
                 type: type,
                 amountCents: amountCents,
                 label: label,
@@ -4188,7 +4076,8 @@ class $$CycleAdjustmentsTableTableManager
           createCompanionCallback:
               ({
                 required String id,
-                required String cycleKey,
+                Value<String?> cycleKey = const Value.absent(),
+                required String recordDate,
                 required String type,
                 required int amountCents,
                 Value<String?> label = const Value.absent(),
@@ -4197,6 +4086,7 @@ class $$CycleAdjustmentsTableTableManager
               }) => CycleAdjustmentsCompanion.insert(
                 id: id,
                 cycleKey: cycleKey,
+                recordDate: recordDate,
                 type: type,
                 amountCents: amountCents,
                 label: label,
@@ -4209,49 +4099,15 @@ class $$CycleAdjustmentsTableTableManager
                   e.readTable<$CycleAdjustmentsTable, CycleAdjustmentRow>(
                     table,
                   ),
-                  $$CycleAdjustmentsTableReferences(db, table, e),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $CycleAdjustmentsTable,
+                    CycleAdjustmentRow
+                  >(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: ({cycleKey = false}) {
-            return PrefetchHooks(
-              db: db,
-              explicitlyWatchedTables: [],
-              addJoins:
-                  <
-                    T extends TableManagerState<
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic
-                    >
-                  >(state) {
-                    if (cycleKey) {
-                      state = state.withJoin(
-                        currentTable: table,
-                        currentColumn: table.cycleKey,
-                        referencedTable: $$CycleAdjustmentsTableReferences
-                            ._cycleKeyTable(db),
-                        referencedColumn: $$CycleAdjustmentsTableReferences
-                            ._cycleKeyTable(db)
-                            .cycleKey,
-                      ) as T;
-                    }
-
-                    return state;
-                  },
-              getPrefetchedDataCallback: (items) async {
-                return [];
-              },
-            );
-          },
+          prefetchHooksCallback: null,
         ),
       );
 }
@@ -4266,9 +4122,16 @@ typedef $$CycleAdjustmentsTableProcessedTableManager =
       $$CycleAdjustmentsTableAnnotationComposer,
       $$CycleAdjustmentsTableCreateCompanionBuilder,
       $$CycleAdjustmentsTableUpdateCompanionBuilder,
-      (CycleAdjustmentRow, $$CycleAdjustmentsTableReferences),
+      (
+        CycleAdjustmentRow,
+        BaseReferences<
+          _$AppDatabase,
+          $CycleAdjustmentsTable,
+          CycleAdjustmentRow
+        >,
+      ),
       CycleAdjustmentRow,
-      PrefetchHooks Function({bool cycleKey})
+      PrefetchHooks Function()
     >;
 typedef $$AppSettingsTableCreateCompanionBuilder =
     AppSettingsCompanion Function({

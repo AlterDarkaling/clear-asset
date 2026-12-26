@@ -4,6 +4,7 @@ import 'package:clear_asset/core/widgets/amount_text.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/data/repositories/account_repository.dart';
+import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
 import 'package:clear_asset/data/repositories/snapshot_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
 import 'package:clear_asset/domain/models/valuation_models.dart';
@@ -1289,6 +1290,201 @@ void main() {
         expect(find.textContaining(AmountText.maskedPlaceholder), findsWidgets);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
+
+        await cleanupTreeAndDb(tester);
+      },
+    );
+
+    testWidgets(
+      'BalanceEditSheet offers optional quick non-expense exclusion on included liquid accounts with balance delta and saves both snapshot and dated exclusion',
+      (WidgetTester tester) async {
+        final cmbId = await accountRepo.createAccount(
+          name: '招商银行',
+          category: AssetCategory.liquid,
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          initialBalanceCents: 500000, // 5,000.00 on Dec 11
+          initialDateKey: '2026-12-11',
+          now: DateTime(2026, 12, 11, 9),
+        );
+        await accountRepo.createAccount(
+          name: '指数基金',
+          category: AssetCategory.investment,
+          iconKey: 'fund',
+          accentColor: 0xFFF59E0B,
+          initialBalanceCents: 200000,
+          initialDateKey: '2026-12-11',
+          now: DateTime(2026, 12, 11, 9),
+        );
+        expect(cmbId, isNotEmpty);
+
+        await pumpShell(tester);
+
+        // Investment account must NOT show exclusion toggle even when balance changes.
+        await tester.tap(find.text('指数基金'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '2500',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('balance_exclusion_toggle')), findsNothing);
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        // Included liquid account: unchanged amount hides toggle; changing 5,000 -> 14,800 reveals toggle.
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('balance_exclusion_toggle')), findsNothing);
+
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '14800',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('balance_exclusion_toggle')), findsOneWidget);
+
+        // Toggle ON -> pre-fills delta abs (9800.00) and defaults to 工资; user overrides to 10000 (spent 200 today!).
+        await tester.tap(find.byKey(const Key('balance_exclusion_toggle')));
+        await tester.pumpAndSettle();
+        final exclField = tester.widget<TextField>(
+          find.byKey(const Key('balance_exclusion_amount_field')),
+        );
+        expect(exclField.controller?.text, '9800.00');
+        await tester.enterText(
+          find.byKey(const Key('balance_exclusion_amount_field')),
+          '10000',
+        );
+        await tester.enterText(
+          find.byKey(const Key('balance_note_field')),
+          '实发工资',
+        );
+        await tester.tap(find.byKey(const Key('balance_save_button')));
+        await tester.pumpAndSettle();
+
+        final adjs = await tester.runAsync(
+          () => PayCycleRepository(db).getAllAdjustments(),
+        );
+        expect(adjs, hasLength(1));
+        expect(adjs!.single.recordDate, todayKey);
+        expect(adjs.single.cycleKey, isNull);
+        expect(adjs.single.type, AdjustmentType.salary.storageValue);
+        expect(adjs.single.amountCents, 1000000);
+        expect(adjs.single.label, '实发工资');
+
+        // Returning balance back to baseline resets exclusion toggle cleanly,
+        // and deleting the edit log warns about same-day exclusion with optional delete & undo.
+        await tester.tap(find.text('招商银行'));
+        await tester.pumpAndSettle();
+
+        // Enter delta, toggle ON, then restore amount back to 14800 -> hides & resets toggle.
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '15000',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('balance_exclusion_toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<Switch>(find.byKey(const Key('balance_exclusion_toggle')))
+              .value,
+          isTrue,
+        );
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '14800',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('balance_exclusion_toggle')), findsNothing);
+        // Edit away again -> toggle must stay OFF (not silently resurrected).
+        await tester.enterText(
+          find.byKey(const Key('balance_amount_field')),
+          '15000',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<Switch>(find.byKey(const Key('balance_exclusion_toggle')))
+              .value,
+          isFalse,
+        );
+
+        // Toggle ON for 15000 vs 14800 (+200), then switch date to Dec 11 (baseline 5000 -> delta +10000):
+        // exclusion amount must automatically refresh from 200.00 to 10000.00!
+        await tester.tap(find.byKey(const Key('balance_exclusion_toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('balance_exclusion_amount_field')),
+              )
+              .controller
+              ?.text,
+          '200.00',
+        );
+        await tester.tap(find.byKey(const Key('balance_date_chip')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('11'));
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('balance_exclusion_amount_field')),
+              )
+              .controller
+              ?.text,
+          '10000.00',
+        );
+        // Switch date back to today (12) for the edit-log deletion test below.
+        await tester.tap(find.byKey(const Key('balance_date_chip')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('12'));
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        // Delete today's edit log -> dialog surfaces the 1 same-day exclusion with checkbox.
+        final logs = (await tester.runAsync(
+          () => snapshotRepo.watchEditLogs(cmbId, limit: 10).first,
+        ))!;
+        final todayLog = logs.firstWhere((l) => l.recordDate == todayKey);
+        final deleteBtn = find.byKey(Key('delete_edit_log_${todayLog.id}'));
+        await tester.ensureVisible(deleteBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(deleteBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('delete_same_day_adjustments_checkbox')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('delete_same_day_adjustments_checkbox')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('confirm_delete_edit_log_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final adjsAfterDelete = await tester.runAsync(
+          () => PayCycleRepository(db).getAllAdjustments(),
+        );
+        expect(adjsAfterDelete, isEmpty);
+
+        // Tapping inline Undo restores BOTH the snapshot/log AND the deleted adjustment atomically!
+        final undoBtn = find.byKey(const Key('undo_deleted_log_button'));
+        await tester.ensureVisible(undoBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(undoBtn);
+        await tester.pumpAndSettle();
+
+        final adjsAfterUndo = await tester.runAsync(
+          () => PayCycleRepository(db).getAllAdjustments(),
+        );
+        expect(adjsAfterUndo, hasLength(1));
+        expect(adjsAfterUndo!.single.amountCents, 1000000);
 
         await cleanupTreeAndDb(tester);
       },

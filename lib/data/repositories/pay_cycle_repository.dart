@@ -278,6 +278,7 @@ class PayCycleRepository {
     return (_db.select(_db.cycleAdjustments)
           ..where((t) => t.cycleKey.equals(cycleKey))
           ..orderBy([
+            (t) => OrderingTerm.asc(t.recordDate),
             (t) => OrderingTerm.asc(t.createdAt),
             (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
           ]))
@@ -287,6 +288,7 @@ class PayCycleRepository {
   Future<List<CycleAdjustmentRow>> getAllAdjustments() {
     return (_db.select(_db.cycleAdjustments)
           ..orderBy([
+            (t) => OrderingTerm.asc(t.recordDate),
             (t) => OrderingTerm.asc(t.createdAt),
             (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
           ]))
@@ -294,12 +296,14 @@ class PayCycleRepository {
   }
 
   Future<String> addAdjustment({
-    required String cycleKey,
+    String? cycleKey,
+    required String recordDate,
     required AdjustmentType type,
     required int amountCents,
     String? label,
     DateTime? now,
   }) async {
+    DateKey.parse(recordDate);
     if (amountCents < 0) {
       throw ArgumentError.value(
         amountCents,
@@ -314,7 +318,8 @@ class PayCycleRepository {
     await _db.into(_db.cycleAdjustments).insert(
           CycleAdjustmentsCompanion.insert(
             id: id,
-            cycleKey: cycleKey,
+            cycleKey: Value(cycleKey),
+            recordDate: recordDate,
             type: type.storageValue,
             amountCents: amountCents,
             label: Value(label),

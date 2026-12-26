@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:clear_asset/core/theme/semantic_colors.dart';
-import 'package:clear_asset/core/utils/money_parser.dart';
 import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/repositories/backup_repository.dart';
 import 'package:clear_asset/data/repositories/pay_cycle_repository.dart';
@@ -27,7 +26,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const String _appVersion = '1.4.0';
+  static const String _appVersion = '1.5.0';
   bool _busyBackup = false;
 
   void _showSnackBar(String message) {
@@ -436,7 +435,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final semantic = SemanticColors.of(context);
     final prefsAsync = ref.watch(appPreferencesProvider);
     final paydayAsync = ref.watch(paydayConfigProvider);
-    final masked = ref.watch(amountMaskedProvider);
     final archivedCount =
         ref.watch(archivedAccountsProvider).value?.length ?? 0;
 
@@ -591,7 +589,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   subtitle: Text(
                     paydayAsync.hasError
                         ? '加载失败，请稍后重试'
-                        : _describePaydayConfig(paydayConfig, masked: masked),
+                        : _describePaydayConfig(paydayConfig),
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: (paydayAsync.isLoading || paydayAsync.hasError)
@@ -716,10 +714,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  static String _describePaydayConfig(
-    PaydayConfig config, {
-    required bool masked,
-  }) {
+  static String _describePaydayConfig(PaydayConfig config) {
     if (!config.paydayEnabled) {
       return '未开启发薪周期推算';
     }
@@ -728,11 +723,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         : '每月 ${config.paydayDay ?? 1} 日';
     final weekendDesc =
         config.shiftWeekendToFriday ? '（遇周末提前至周五）' : '';
-    final salaryDesc =
-        config.defaultSalaryCents != null && config.defaultSalaryCents! > 0
-            ? ' · 默认月薪 ${masked ? '••••••' : MoneyParser.formatCents(config.defaultSalaryCents!)}'
-            : '';
-    return '$dayDesc$weekendDesc$salaryDesc';
+    return '$dayDesc$weekendDesc';
   }
 }
 
@@ -869,8 +860,6 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
   late bool _isLastDay;
   late int _paydayDay;
   late bool _shiftWeekend;
-  late final TextEditingController _salaryController;
-  String? _salaryError;
   bool _saving = false;
 
   @override
@@ -880,33 +869,10 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
     _isLastDay = widget.initialConfig.isLastDay;
     _paydayDay = widget.initialConfig.paydayDay ?? 15;
     _shiftWeekend = widget.initialConfig.shiftWeekendToFriday;
-    final salaryCents = widget.initialConfig.defaultSalaryCents;
-    _salaryController = TextEditingController(
-      text: salaryCents != null && salaryCents > 0
-          ? '${salaryCents ~/ 100}.${salaryCents.remainder(100).toString().padLeft(2, '0')}'
-          : '',
-    );
-  }
-
-  @override
-  void dispose() {
-    _salaryController.dispose();
-    super.dispose();
   }
 
   Future<void> _save() async {
-    int? salaryCents;
-    final rawSalary = _salaryController.text.trim();
-    if (rawSalary.isNotEmpty) {
-      salaryCents = MoneyParser.tryParseToCents(rawSalary);
-      if (salaryCents == null || salaryCents <= 0) {
-        setState(() => _salaryError = '请输入有效的正数金额，或留空');
-        return;
-      }
-    }
-
     setState(() {
-      _salaryError = null;
       _saving = true;
     });
 
@@ -915,7 +881,7 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
       paydayDay: _isLastDay ? null : _paydayDay,
       isLastDay: _isLastDay,
       shiftWeekendToFriday: _shiftWeekend,
-      defaultSalaryCents: salaryCents,
+      defaultSalaryCents: null,
     );
 
     try {
@@ -1022,22 +988,6 @@ class _PaydaySettingsSheetState extends ConsumerState<_PaydaySettingsSheet> {
                   title: const Text('遇周末提前至周五'),
                   value: _shiftWeekend,
                   onChanged: (v) => setState(() => _shiftWeekend = v),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  key: const Key('settings_payday_salary_field'),
-                  controller: _salaryController,
-                  obscureText: ref.watch(amountMaskedProvider),
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: '默认月薪（选填）',
-                    prefixText: '¥ ',
-                    errorText: _salaryError,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
                 ),
                 const SizedBox(height: 18),
                 FilledButton(

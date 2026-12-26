@@ -7,6 +7,7 @@ import 'package:clear_asset/core/widgets/frosted_container.dart';
 import 'package:clear_asset/data/db/app_database.dart';
 import 'package:clear_asset/data/repositories/snapshot_repository.dart';
 import 'package:clear_asset/domain/models/asset_category.dart';
+import 'package:clear_asset/domain/models/valuation_models.dart';
 import 'package:clear_asset/domain/services/valuation_engine.dart';
 import 'package:clear_asset/features/assets/account_form_screen.dart';
 import 'package:clear_asset/features/assets/assets_providers.dart';
@@ -48,11 +49,16 @@ class BalanceEditSheet extends ConsumerStatefulWidget {
 class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
   late final TextEditingController _amountController;
   late final TextEditingController _noteController;
+  late final TextEditingController _exclusionAmountController;
   late final FocusNode _amountFocusNode;
   late String _selectedDateKey;
   bool _userEditedAmount = false;
   bool _didInitialSelectAll = false;
+  bool _recordExclusion = false;
+  bool _userEditedExclusionAmount = false;
+  AdjustmentType _exclusionType = AdjustmentType.salary;
   String? _amountError;
+  String? _exclusionError;
   bool _saving = false;
   bool _mutatingLog = false;
   DeletedEditLogResult? _lastDeletedLog;
@@ -68,6 +74,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
     _selectAllAmount();
     _amountFocusNode.addListener(_handleAmountFocusChange);
     _noteController = TextEditingController();
+    _exclusionAmountController = TextEditingController();
     _selectedDateKey = ref.read(todayKeyProvider);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -84,6 +91,7 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
     _amountFocusNode.dispose();
     _amountController.dispose();
     _noteController.dispose();
+    _exclusionAmountController.dispose();
     super.dispose();
   }
 
@@ -128,34 +136,83 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
       firstDate: DateTime(2000, 1, 1),
       lastDate: DateKey.parse(todayKey),
     );
-    if (picked != null && mounted) {
-      final nextDateKey = DateKey.format(picked);
-      setState(() {
-        _selectedDateKey = nextDateKey;
-      });
-      if (!_userEditedAmount) {
-        final snapshots = ref.read(allSnapshotsProvider).value;
-        final carriedCents = snapshots != null
-            ? const ValuationEngine().effectiveBalanceOn(
-                widget.account.id,
-                nextDateKey,
-                snapshots,
-              )
-            : (nextDateKey == todayKey ? widget.currentBalanceCents : 0);
-        final nextText =
-            carriedCents > 0 ? _formatEditableInput(carriedCents) : '';
-        _amountController.value = TextEditingValue(
-          text: nextText,
-          selection: TextSelection(
-            baseOffset: 0,
-            extentOffset: nextText.length,
-          ),
-        );
-      }
+    if (picked == null || !mounted) return;
+
+    final nextDateKey = DateKey.format(picked);
+    final snapshots = ref.read(allSnapshotsProvider).value;
+    final carriedCents = snapshots != null
+        ? const ValuationEngine().effectiveBalanceOn(
+            widget.account.id,
+            nextDateKey,
+            snapshots,
+          )
+        : await ref
+            .read(snapshotRepositoryProvider)
+            .getEffectiveBalanceOn(widget.account.id, nextDateKey);
+    if (!mounted) return;
+
+    if (!_userEditedAmount) {
+      final nextText =
+          carriedCents > 0 ? _formatEditableInput(carriedCents) : '';
+      _amountController.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection(
+          baseOffset: 0,
+          extentOffset: nextText.length,
+        ),
+      );
     }
+
+    final nextParsed = MoneyParser.tryParseToCents(_amountController.text);
+    final nextDelta = nextParsed == null ? 0 : nextParsed - carriedCents;
+
+    setState(() {
+      _selectedDateKey = nextDateKey;
+      if (nextDelta == 0) {
+        _recordExclusion = false;
+        _exclusionError = null;
+        _userEditedExclusionAmount = false;
+      } else if (_recordExclusion) {
+        _syncExclusionDefaultsForDelta(nextDelta);
+      }
+    });
   }
 
-  Future<void> _saveBalance(AccountRow account, String todayKey) async {
+  Future<int> _resolveBaselineCentsForSave(
+    AccountRow account,
+    int liveBalanceCents,
+    String todayKey,
+  ) async {
+    final snapshots = ref.read(allSnapshotsProvider).value;
+    if (snapshots != null) {
+      return const ValuationEngine().effectiveBalanceOn(
+        account.id,
+        _selectedDateKey,
+        snapshots,
+      );
+    }
+    if (_selectedDateKey == todayKey) {
+      return liveBalanceCents;
+    }
+    return ref
+        .read(snapshotRepositoryProvider)
+        .getEffectiveBalanceOn(account.id, _selectedDateKey);
+  }
+
+  void _syncExclusionDefaultsForDelta(int deltaCents) {
+    if (_userEditedExclusionAmount) return;
+    _exclusionAmountController.text =
+        deltaCents != 0 ? _formatEditableInput(deltaCents.abs()) : '';
+    _exclusionType = deltaCents >= 0
+        ? AdjustmentType.salary
+        : AdjustmentType.toInvestment;
+  }
+
+  Future<void> _saveBalance(
+    AccountRow account,
+    int liveBalanceCents,
+    String todayKey,
+  ) async {
     if (_saving || _mutatingLog) return;
     final parsedCents = MoneyParser.tryParseToCents(_amountController.text);
     if (parsedCents == null) {
@@ -165,19 +222,50 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
       return;
     }
 
+    final category = AssetCategory.fromStorage(account.category);
+    final baselineCents =
+        await _resolveBaselineCentsForSave(account, liveBalanceCents, todayKey);
+    if (!mounted) return;
+    final deltaCents = parsedCents - baselineCents;
+    final shouldRecordExclusion = _recordExclusion &&
+        category == AssetCategory.liquid &&
+        account.includeInTotal &&
+        deltaCents != 0;
+
+    int? exclusionCents;
+    if (shouldRecordExclusion) {
+      exclusionCents =
+          MoneyParser.tryParseToCents(_exclusionAmountController.text);
+      if (exclusionCents == null || exclusionCents <= 0) {
+        setState(() {
+          _exclusionError = '请输入大于 0 的排除金额';
+        });
+        return;
+      }
+    }
+
     setState(() {
       _amountError = null;
+      _exclusionError = null;
       _saving = true;
     });
 
     final trimmedNote = _noteController.text.trim();
+    final effectiveNow = effectiveNowForDateKey(todayKey);
     try {
       await ref.read(snapshotRepositoryProvider).upsertDailyBalance(
             accountId: account.id,
             recordDate: _selectedDateKey,
             balanceCents: parsedCents,
             note: trimmedNote.isEmpty ? null : trimmedNote,
-            now: effectiveNowForDateKey(todayKey),
+            exclusion: shouldRecordExclusion && exclusionCents != null
+                ? BalanceExclusionInput(
+                    type: _exclusionType,
+                    amountCents: exclusionCents,
+                    label: trimmedNote.isEmpty ? account.name : trimmedNote,
+                  )
+                : null,
+            now: effectiveNow,
           );
       if (mounted) {
         Navigator.of(context).pop();
@@ -244,35 +332,77 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
 
     final isOnlyLogForDate = preview.isOnlyLogForDate;
     final fallbackBalanceCents = preview.fallbackBalanceCents;
+    final sameDayAdjustments = preview.sameDayAdjustments;
     final formattedFallback = masked
         ? AmountText.maskedPlaceholder
         : MoneyParser.formatCents(fallbackBalanceCents);
+    final totalAdjCents = sameDayAdjustments.fold<int>(
+      0,
+      (sum, row) => sum + row.amountCents,
+    );
+    final formattedAdjTotal = masked
+        ? AmountText.maskedPlaceholder
+        : MoneyParser.formatCents(totalAdjCents);
+    var deleteAdjustmentsToo = false;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         final dialogTheme = Theme.of(dialogContext);
-        return AlertDialog(
-          title: Text(isOnlyLogForDate ? '删除该日快照？' : '撤销此次修改？'),
-          content: Text(
-            isOnlyLogForDate
-                ? '将删除 ${log.recordDate} 的快照记录，该日将沿用上一期余额 $formattedFallback。'
-                : '将撤销 ${log.recordDate} 的最近一次修改，当日快照将回滚至 $formattedFallback。',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text(isOnlyLogForDate ? '删除该日快照？' : '撤销此次修改？'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isOnlyLogForDate
+                      ? '将删除 ${log.recordDate} 的快照记录，该日将沿用上一期余额 $formattedFallback。'
+                      : '将撤销 ${log.recordDate} 的最近一次修改，当日快照将回滚至 $formattedFallback。',
+                ),
+                if (sameDayAdjustments.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    '提示：${log.recordDate} 存在 ${sameDayAdjustments.length} 条非消费排除记录（合计 $formattedAdjTotal），删除余额记录不会自动清除它们。',
+                    style: dialogTheme.textTheme.bodySmall?.copyWith(
+                      color: dialogTheme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  CheckboxListTile(
+                    key: const Key('delete_same_day_adjustments_checkbox'),
+                    value: deleteAdjustmentsToo,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                    title: Text(
+                      '同时删除该日 ${sameDayAdjustments.length} 条排除记录',
+                      style: dialogTheme.textTheme.bodySmall,
+                    ),
+                    onChanged: (v) => setDialogState(
+                      () => deleteAdjustmentsToo = v ?? false,
+                    ),
+                  ),
+                ],
+              ],
             ),
-            FilledButton(
-              key: const Key('confirm_delete_edit_log_button'),
-              style: FilledButton.styleFrom(
-                backgroundColor: dialogTheme.colorScheme.error,
-                foregroundColor: dialogTheme.colorScheme.onError,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
               ),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(isOnlyLogForDate ? '确认删除' : '确认撤销'),
-            ),
-          ],
+              FilledButton(
+                key: const Key('confirm_delete_edit_log_button'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: dialogTheme.colorScheme.error,
+                  foregroundColor: dialogTheme.colorScheme.onError,
+                ),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: Text(isOnlyLogForDate ? '确认删除' : '确认撤销'),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -280,7 +410,10 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
 
     setState(() => _mutatingLog = true);
     try {
-      final result = await repo.deleteOrUndoEditLog(log.id);
+      final result = await repo.deleteOrUndoEditLog(
+        log.id,
+        deleteSameDayAdjustments: deleteAdjustmentsToo,
+      );
       final shouldRefreshInput =
           !_userEditedAmount && log.recordDate.compareTo(_selectedDateKey) <= 0;
       final refreshedCents = shouldRefreshInput
@@ -387,6 +520,22 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
     final safeBottom = MediaQuery.paddingOf(context).bottom;
     final dateLabel =
         _selectedDateKey == todayKey ? '今天' : _selectedDateKey;
+    final snapshots = ref.watch(allSnapshotsProvider).value;
+    final hasKnownBaseline = snapshots != null || _selectedDateKey == todayKey;
+    final baselineCents = snapshots != null
+        ? const ValuationEngine().effectiveBalanceOn(
+            liveAccount.id,
+            _selectedDateKey,
+            snapshots,
+          )
+        : (_selectedDateKey == todayKey ? liveBalanceCents : 0);
+    final parsedInputCents = MoneyParser.tryParseToCents(_amountController.text);
+    final inputDeltaCents =
+        parsedInputCents == null ? 0 : parsedInputCents - baselineCents;
+    final showExclusionShortcut = hasKnownBaseline &&
+        category == AssetCategory.liquid &&
+        liveAccount.includeInTotal &&
+        inputDeltaCents != 0;
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -476,9 +625,20 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                   ),
                   onChanged: (_) {
                     _userEditedAmount = true;
-                    if (_amountError != null) {
-                      setState(() => _amountError = null);
-                    }
+                    final nextParsed =
+                        MoneyParser.tryParseToCents(_amountController.text);
+                    final nextDelta =
+                        nextParsed == null ? 0 : nextParsed - baselineCents;
+                    setState(() {
+                      if (_amountError != null) _amountError = null;
+                      if (nextDelta == 0) {
+                        _recordExclusion = false;
+                        _exclusionError = null;
+                        _userEditedExclusionAmount = false;
+                      } else if (_recordExclusion) {
+                        _syncExclusionDefaultsForDelta(nextDelta);
+                      }
+                    });
                   },
                 ),
                 const SizedBox(height: 12),
@@ -515,12 +675,109 @@ class _BalanceEditSheetState extends ConsumerState<BalanceEditSheet> {
                     ),
                   ],
                 ),
+                if (showExclusionShortcut) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest
+                          .withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '同时登记为非消费排除',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            Switch.adaptive(
+                              key: const Key('balance_exclusion_toggle'),
+                              value: _recordExclusion,
+                              onChanged: (v) {
+                                setState(() {
+                                  _recordExclusion = v;
+                                  _exclusionError = null;
+                                  if (v) {
+                                    _userEditedExclusionAmount = false;
+                                    _syncExclusionDefaultsForDelta(
+                                      inputDeltaCents,
+                                    );
+                                  }
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        if (_recordExclusion) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final item in AdjustmentType.values)
+                                ChoiceChip(
+                                  key: Key(
+                                    'balance_exclusion_type_${item.storageValue}',
+                                  ),
+                                  label: Text(item.displayName),
+                                  selected: item == _exclusionType,
+                                  onSelected: (_) =>
+                                      setState(() => _exclusionType = item),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            key: const Key('balance_exclusion_amount_field'),
+                            controller: _exclusionAmountController,
+                            obscureText: masked,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: InputDecoration(
+                              labelText: '排除金额 (¥)',
+                              helperText: '默认取本次变动差额，如发薪当日有消费可改为实际到账额',
+                              helperMaxLines: 2,
+                              prefixText: '¥ ',
+                              isDense: true,
+                              errorText: _exclusionError,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onChanged: (_) {
+                              _userEditedExclusionAmount = true;
+                              if (_exclusionError != null) {
+                                setState(() => _exclusionError = null);
+                              }
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 FilledButton(
                   key: const Key('balance_save_button'),
                   onPressed: (_saving || _mutatingLog)
                       ? null
-                      : () => _saveBalance(liveAccount, todayKey),
+                      : () => _saveBalance(
+                            liveAccount,
+                            liveBalanceCents,
+                            todayKey,
+                          ),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(

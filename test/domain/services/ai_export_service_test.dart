@@ -180,6 +180,7 @@ void main() {
         const CycleAdjustmentRow(
           id: 'adj-uuid-1',
           cycleKey: '2026-11',
+          recordDate: '2026-11-10',
           type: 'salary',
           amountCents: 1000000,
           label: '11月工资',
@@ -257,11 +258,12 @@ void main() {
       final cycles = decoded['paydayCycles'] as List<dynamic>;
       expect(cycles, hasLength(1));
       final cycle = cycles.single as Map<String, dynamic>;
+      expect(cycle['dataStatus'], 'ready');
       expect(cycle['salaryYuan'], '10000.00');
+      expect(cycle['startRefDate'], '2026-11-09');
+      expect(cycle['endRefDate'], '2026-11-30');
       expect(cycle['liquidNetDeltaYuan'], '2000.00');
       expect(cycle['estimatedSpendingYuan'], '8000.00');
-      expect(cycle['startRefDate'], '2026-11-09');
-      expect(cycle['endRefDate'], '2026-12-09');
       expect(cycle['isInProgress'], isFalse);
       expect(cycle['hasNegativeSpendingWarning'], isFalse);
     },
@@ -390,7 +392,7 @@ void main() {
       );
 
       final md = report.toMarkdown();
-      expect(md, contains('截至2026-12-15'));
+      expect(md, contains('进行中'));
       expect(md, contains(r'路径\\\|测试'));
       expect(md, isNot(contains('旧备注')));
 
@@ -403,11 +405,13 @@ void main() {
           .toList();
       expect(names.toSet().length, names.length);
 
-      // In-progress cycle properly reports endRefDate & isInProgress.
+      // In-progress cycle properly reports startRefDate/endRefDate & isInProgress (capped at actual snapshot 2026-12-10).
       final cycle =
           (decoded['paydayCycles'] as List<dynamic>).single as Map<String, dynamic>;
       expect(cycle['isInProgress'], isTrue);
-      expect(cycle['endRefDate'], '2026-12-15');
+      expect(cycle['dataStatus'], 'ready');
+      expect(cycle['startRefDate'], '2026-12-09');
+      expect(cycle['endRefDate'], '2026-12-10');
 
       // Negative small delta (-5 cents -> "-0.05") and latest same-timestamp note.
       final events = decoded['snapshotEvents'] as List<dynamic>;
@@ -434,6 +438,149 @@ void main() {
       final debtOverview = (debtDecoded['overview'] as Map<String, dynamic>)[
           'includedOnly'] as Map<String, dynamic>;
       expect(debtOverview['debtRatioPercent'], isNull);
+    },
+  );
+
+  test(
+    'AiExportService includes recent exclusion breakdown, adjustment windowStatus, null non-ready cycle totals, and scheduled payday fallback',
+    () {
+      const idCash = 'cash-1';
+      final accounts = [
+        const AccountRow(
+          id: idCash,
+          name: '招商银行',
+          category: 'liquid',
+          iconKey: 'cmb',
+          accentColor: 0xFFE60012,
+          sortOrder: 0,
+          includeInTotal: true,
+          isArchived: false,
+          archivedAt: null,
+          createdAt: '2026-10-01T00:00:00.000000Z',
+        ),
+      ];
+      final snapshots = [
+        const BalanceSnapshotRow(
+          accountId: idCash,
+          recordDate: '2026-12-16',
+          balanceCents: 1000000,
+          updatedAt: '2026-12-16T10:00:00.000000Z',
+        ),
+        const BalanceSnapshotRow(
+          accountId: idCash,
+          recordDate: '2026-12-20',
+          balanceCents: 1800000, // +8000 raw, with +10000 salary -> -2000 spending
+          updatedAt: '2026-12-20T10:00:00.000000Z',
+        ),
+      ];
+      final adjustments = [
+        const CycleAdjustmentRow(
+          id: 'adj-in',
+          cycleKey: null,
+          recordDate: '2026-12-17',
+          type: 'salary',
+          amountCents: 1000000,
+          label: '实发工资',
+          createdAt: '2026-12-17T09:00:00.000000Z',
+        ),
+        // After endRefDate (2026-12-20) -> pending_balance
+        const CycleAdjustmentRow(
+          id: 'adj-pending',
+          cycleKey: null,
+          recordDate: '2026-12-22',
+          type: 'other_inflow',
+          amountCents: 20000,
+          label: '报销待记账',
+          createdAt: '2026-12-22T09:00:00.000000Z',
+        ),
+        // In non-ready cycle 2026-11 (no snapshots in Nov) -> uncounted
+        const CycleAdjustmentRow(
+          id: 'adj-nov',
+          cycleKey: null,
+          recordDate: '2026-11-20',
+          type: 'salary',
+          amountCents: 900000,
+          label: '上月工资',
+          createdAt: '2026-11-20T09:00:00.000000Z',
+        ),
+      ];
+      final payCycles = [
+        const PayCycleRow(
+          cycleKey: '2026-11',
+          startDate: '2026-11-17',
+          endDate: '2026-12-16',
+          isManualOverride: false,
+        ),
+        const PayCycleRow(
+          cycleKey: '2026-12',
+          startDate: '2026-12-17',
+          endDate: '2027-01-16',
+          isManualOverride: false,
+        ),
+      ];
+
+      final report = service.buildReport(
+        accounts: accounts,
+        snapshots: snapshots,
+        editLogs: const [],
+        paydayConfig: const PaydayConfig(paydayEnabled: true, paydayDay: 17),
+        payCycles: payCycles,
+        adjustments: adjustments,
+        todayKey: '2026-12-23',
+        exportedAt: DateTime.utc(2026, 12, 23, 8, 0),
+      );
+
+      final md = report.toMarkdown();
+      expect(md, contains('账面变化 `+8000.00` 元'));
+      expect(md, contains('净排除入账 `+10000.00` 元'));
+      expect(md, contains('[待更新余额生效]'));
+      expect(md, contains('[含于期初基准]'));
+
+      final decoded = jsonDecode(report.toJson()) as Map<String, dynamic>;
+      final recent = (decoded['overview'] as Map<String, dynamic>)['recentComparison']
+          as Map<String, dynamic>;
+      final sinceLast = recent['sinceLastRecord'] as Map<String, dynamic>;
+      expect(sinceLast['rawDeltaYuan'], '8000.00');
+      expect(sinceLast['adjustmentCount'], 1);
+      expect(sinceLast['excludedInflowYuan'], '10000.00');
+      expect(sinceLast['deltaYuan'], '-2000.00');
+
+      final cycles = decoded['paydayCycles'] as List<dynamic>;
+      final novCycle = cycles[0] as Map<String, dynamic>;
+      expect(novCycle['dataStatus'], 'baselineOnly');
+      expect(novCycle['salaryYuan'], isNull);
+      expect(novCycle['liquidNetDeltaYuan'], isNull);
+      expect(
+        ((novCycle['adjustments'] as List<dynamic>).single
+            as Map<String, dynamic>)['windowStatus'],
+        'in_opening_baseline',
+      );
+
+      final decCycle = cycles[1] as Map<String, dynamic>;
+      expect(decCycle['dataStatus'], 'ready');
+      final decAdjs = decCycle['adjustments'] as List<dynamic>;
+      expect((decAdjs[0] as Map<String, dynamic>)['windowStatus'], 'included');
+      expect(
+        (decAdjs[1] as Map<String, dynamic>)['windowStatus'],
+        'pending_balance',
+      );
+
+      // Even when payCycles is empty (Analytics never opened), paydayEnabled
+      // falls back to scheduled start date 2026-12-17 for recentComparison.
+      final noCycleReport = service.buildReport(
+        accounts: accounts,
+        snapshots: snapshots,
+        editLogs: const [],
+        paydayConfig: const PaydayConfig(paydayEnabled: true, paydayDay: 17),
+        payCycles: const [],
+        adjustments: adjustments,
+        todayKey: '2026-12-23',
+      );
+      expect(noCycleReport.recentComparison.isCycleScoped, isTrue);
+      expect(
+        noCycleReport.recentComparison.sincePeriodStart?.startRefDate,
+        '2026-12-16',
+      );
     },
   );
 }

@@ -233,15 +233,23 @@ void main() {
       },
     );
 
-    test('manages cycle adjustments and enforces foreign keys', () async {
+    test('manages dated adjustments with or without cycleKey and validates inputs', () async {
+      // Dated adjustments do NOT require a pay cycle row to exist first.
+      final standaloneId = await payCycleRepo.addAdjustment(
+        recordDate: '2026-12-11',
+        type: AdjustmentType.otherInflow,
+        amountCents: 50000,
+        label: '朋友转账',
+      );
+      expect(standaloneId, isNotEmpty);
+
       await expectLater(
         () => payCycleRepo.addAdjustment(
-          cycleKey: '2026-12',
+          recordDate: 'invalid-date',
           type: AdjustmentType.salary,
           amountCents: 800000,
-          label: '12月工资',
         ),
-        throwsA(isA<SqliteException>()),
+        throwsFormatException,
       );
 
       await payCycleRepo.upsertCycle(
@@ -256,6 +264,7 @@ void main() {
       await expectLater(
         () => payCycleRepo.addAdjustment(
           cycleKey: '2026-12',
+          recordDate: '2026-12-10',
           type: AdjustmentType.salary,
           amountCents: -1,
         ),
@@ -264,12 +273,14 @@ void main() {
 
       final salaryId = await payCycleRepo.addAdjustment(
         cycleKey: '2026-12',
+        recordDate: '2026-12-10',
         type: AdjustmentType.salary,
         amountCents: 800000,
-        label: '12月工资',
+        label: '12月实发工资',
       );
       final investId = await payCycleRepo.addAdjustment(
         cycleKey: '2026-12',
+        recordDate: '2026-12-15',
         type: AdjustmentType.toInvestment,
         amountCents: 200000,
         label: '定投沪深300',
@@ -278,15 +289,16 @@ void main() {
       final list = await payCycleRepo.watchAdjustments('2026-12').first;
       expect(list, hasLength(2));
       expect(list.map((e) => e.id), [salaryId, investId]);
+      expect(list[0].recordDate, '2026-12-10');
       expect(list[0].type, AdjustmentType.salary.storageValue);
       expect(list[0].amountCents, 800000);
+      expect(list[1].recordDate, '2026-12-15');
       expect(list[1].type, AdjustmentType.toInvestment.storageValue);
       expect(list[1].amountCents, 200000);
 
       await payCycleRepo.deleteAdjustment(salaryId);
       final remaining = await payCycleRepo.getAllAdjustments();
-      expect(remaining, hasLength(1));
-      expect(remaining.single.id, investId);
+      expect(remaining.map((e) => e.id), [standaloneId, investId]);
     });
   });
 
